@@ -19,7 +19,7 @@ RabbitMQ. Together they form a tutorial progression: lifecycle observation
 (`connection`, `channel`, `contexts`), publishing (baseline → routing → confirmations),
 and consuming (competing consumers → batch processing → per-record concurrency).
 
-All examples share the root module's dependency versions (`amqp091-go` v1.10.0,
+All examples share the root module's dependency versions (`amqp091-go` v1.17.0,
 `go-notifying-latch` v1.1.0, Go 1.25.7), because there is only one `go.mod`. Add example-only
 dependencies with care: they become dependencies of the library module.
 

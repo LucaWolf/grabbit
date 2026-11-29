@@ -25,7 +25,7 @@ There are no test files and no README in this directory.
 ### Module identity
 
 - Import path: `github.com/LucaWolf/grabbit/examples/publisher`; part of the root module (Go 1.25.7).
-- Dependencies: inherited from the root `go.mod` (`amqp091-go` v1.10.0,
+- Dependencies: inherited from the root `go.mod` (`amqp091-go` v1.17.0,
   `go-notifying-latch` v1.1.0); no separate module wiring.
 - Entrypoint: executable binary. No command-line flags, arguments, or environment variables; all configuration is hard-coded (broker URL, names, timings).
 

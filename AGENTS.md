@@ -107,7 +107,7 @@ All three constructors accept variadic `WithOptionFunc` to configure the object.
 ## Known Quirks & Gotchas
 
 - Go 1.25.7 is the minimum version — very recent; some language features may be bleeding-edge.
-- The library wraps `github.com/rabbitmq/amqp091-go` v1.10.0 and `github.com/michaelklishin/rabbit-hole/v3` v3.2.0.
+- The library wraps `github.com/rabbitmq/amqp091-go` v1.17.0 and `github.com/michaelklishin/rabbit-hole/v3` v3.2.0.
 - `go.work` is NOT used; dependencies are resolved via `go.mod` + `go.sum` only.
 - `PublishDeferredConfirm` + `AwaitDeferredConfirmation` is the preferred pattern for end-to-end publish confirmation, but it requires the deferred confirmation object to be kept alive across the timeout/await cycle.
 - Consumer `Cancel()` enforces `noWait=false` — the server will be told the consumer is done and messages will be redistributed.

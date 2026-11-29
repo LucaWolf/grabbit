@@ -18,7 +18,7 @@ Module facts:
 - Part of the root module `github.com/LucaWolf/grabbit`; import path
   `github.com/LucaWolf/grabbit/examples/connection`.
 - No separate `go.mod`, `go.sum`, or per-example `.gitignore`; dependencies come from the
-  root module (Go 1.25.7, `amqp091-go` v1.10.0, `go-notifying-latch` v1.1.0).
+  root module (Go 1.25.7, `amqp091-go` v1.17.0, `go-notifying-latch` v1.1.0).
 
 ## Interface
 

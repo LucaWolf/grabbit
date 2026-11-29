@@ -1,7 +1,7 @@
 # grabbit — Repository Root Blueprint
 
 > **Module:** `github.com/LucaWolf/grabbit` (Go 1.25.7) — a managed, auto-reconnecting
-> RabbitMQ client library wrapping `github.com/rabbitmq/amqp091-go` v1.10.0, with
+> RabbitMQ client library wrapping `github.com/rabbitmq/amqp091-go` v1.17.0, with
 > `github.com/LucaWolf/go-notifying-latch` v1.1.0 for state latches and
 > `github.com/michaelklishin/rabbit-hole/v3` v3.2.0 for management API access;
 > `go.uber.org/goleak` v1.3.0 is a test-only dependency (goroutine-leak verification

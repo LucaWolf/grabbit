@@ -15,7 +15,9 @@ and only afterwards watched:
 
 If the link dies inside that window, `amqp091-go` has already run the
 object's `shutdown` (`noNotify = true`), and `NotifyClose` answers by closing
-the receiver without an error. The loop then reads `(nil, false)`, takes it for
+the receiver without an error. (Re-verified on `v1.17.0`, the version this
+repository pins: `NotifyClose` still closes the receiver while `noNotify` is
+set.) The loop then reads `(nil, false)`, takes it for
 a graceful close and returns. Nothing reconnects, and the only diagnostics are
 an `EventDown` **without** an error followed by `EventClosed` — an outage
 reported as an intentional shutdown.
