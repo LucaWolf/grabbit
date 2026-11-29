@@ -10,7 +10,7 @@ the corrections-only predecessor and is published separately.
 | Area | Remediation batched release | Fast-follow minor (`v1.2.0`) |
 | --- | --- | --- |
 | Scope | Corrections only | Additive per-record consumer dispatch |
-| Public API | No removals; adds the `EventUnrecoverable` event kind | New consumer option, record callback, outcome enum |
+| Public API | No removals; adds the `EventUnrecoverable` event kind and `DeferredConfirmation.Enabled` (+ nil-safe `Wait`/`Acked`/`Done`) | New consumer option, record callback, outcome enum |
 | Consumer default | Unchanged: sequential batches, manual ack, prefetch 1 | Sequential default; new option is off (zero), negative also means sequential |
 | Dispatch | Sequential batch fill and flush timer | Opt-in per-record worker pool; no batch fill, timer, or flush events |
 | Ack settlement | Existing batch bulk-ack gate | Library-owned per-record settlement with `multiple=false` |
@@ -59,6 +59,12 @@ existing behavior:
   replaces. Notifier channels registered by the library are buffered
   (`Closed`/`Cancel`/`Flow`/`Return` = 1) so a delivery cannot stall the amqp dispatch
   goroutine (amqp091-go#253).
+- **Deferred confirmations are safe without confirm mode.** With
+  `ConfirmationCount <= 0` the deferred confirmation has no amqp handle; the wrapper
+  now sets `Outcome = ConfirmationDisabled` at publish time and adds `Enabled()` plus
+  nil-safe `Wait`/`Acked`/`Done`, instead of panicking on a promoted method or field.
+  Confirmations remain opt-out (default 10); the option docs now spell out what
+  disabling costs and that confirm mode cannot share a channel with transactions.
 
 The remediation release does not include the per-record feature below; that is the
 fast-follow minor's content.

@@ -401,4 +401,39 @@ func TestPublishNoConfirm(t *testing.T) {
 	if _, has := registry.Has(msg); !has {
 		t.Error("missing expected value:", msg)
 	}
+
+	// A deferred confirmation is still returned without confirm mode, but with no
+	// amqp handle: the message went out and no broker acknowledgement will ever
+	// arrive. The wrapper must be usable (no panic) and self-describing without
+	// awaiting. Runs after the counting assertions above: this publish adds an
+	// unregistered message to the queue.
+	conf, err := publisher.PublishDeferredConfirm(amqp.Publishing{Body: []byte("no-confirm")})
+	if err != nil {
+		t.Fatalf("deferred publish without confirm mode: %v", err)
+	}
+	if conf == nil {
+		t.Fatal("deferred publish without confirm mode should still return a confirmation")
+	}
+	if conf.Enabled() {
+		t.Error("confirmation should report no handle when confirm mode is off")
+	}
+	if conf.Outcome != ConfirmationDisabled {
+		t.Errorf("outcome right after publish = %v, want %v", conf.Outcome, ConfirmationDisabled)
+	}
+	if conf.Wait() || conf.Acked() {
+		t.Error("Wait/Acked should report false without a confirmation handle")
+	}
+	select {
+	case <-conf.Done():
+	default:
+		t.Error("Done should be already closed without a confirmation handle")
+	}
+	if got := publisher.AwaitDeferredConfirmation(conf, LongPoll.Timeout); got.Outcome != ConfirmationDisabled {
+		t.Errorf("await outcome = %v, want %v", got.Outcome, ConfirmationDisabled)
+	}
+	// DeliveryTag is a promoted field of the missing handle; only read it behind
+	// the Enabled guard (see DeferredConfirmation docs).
+	if _, err := publisher.PublishDeferredConfirmWithOptions(opt, amqp.Publishing{Body: []byte("no-confirm-2")}); err != nil {
+		t.Errorf("deferred publish with options without confirm mode: %v", err)
+	}
 }

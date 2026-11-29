@@ -7,28 +7,6 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
-type ConfirmationOutcome int
-
-//go:generate stringer -type=ConfirmationOutcome  -linecomment
-const (
-	ConfirmationTimeOut  ConfirmationOutcome = iota // no timely response
-	ConfirmationClosed                              // data confirmation channel is closed
-	ConfirmationDisabled                            // base channel has not been put into confirm mode
-	ConfirmationPrevious                            // lower sequence number than expected
-	ConfirmationACK                                 // ACK (publish confirmed)
-	ConfirmationNAK                                 // NAK (publish negative acknowledgement)
-)
-
-// DeferredConfirmation wraps [amqp.DeferredConfirmation] with additional data.
-// It inherits (by embedding) all original fields and functonality from the amqp object.
-type DeferredConfirmation struct {
-	*amqp.DeferredConfirmation                     // wrapped low level confirmation
-	Outcome                    ConfirmationOutcome // acknowledgment received stats
-	RequestSequence            uint64              // sequence of the original request (GetNextPublishSeqNo)
-	ChannelName                string              // channel name of the publisher
-	Queue                      string              // queue name of the publisher
-}
-
 // Publisher implements an object allowing calling applications
 // to publish messages on already established connections.
 // Create a publisher instance by calling [NewPublisher].
@@ -98,9 +76,16 @@ func NewPublisher(conn *Connection, opt PublisherOptions, optionFuncs ...func(*C
 //
 // It takes in a deferred confirmation object and a time duration for the timeout.
 // It returns the updated deferred confirmation object.
+//
+// When the channel is not in confirm mode (or d is nil) there is nothing to wait
+// for: the outcome is set to [ConfirmationDisabled] and the call returns
+// immediately, without consuming the timeout (see [DeferredConfirmation.Enabled]).
 func (p *Publisher) AwaitDeferredConfirmation(d *DeferredConfirmation, tmr time.Duration) *DeferredConfirmation {
-	if d.DeferredConfirmation == nil {
-		d.Outcome = ConfirmationDisabled
+	// Enabled is nil-safe, so one test covers both a missing handle and a nil wrapper.
+	if !d.Enabled() {
+		if d != nil {
+			d.Outcome = ConfirmationDisabled
+		}
 		return d
 	}
 
@@ -138,6 +123,12 @@ func (p *Publisher) Publish(msg amqp.Publishing) error {
 
 // PublishDeferredConfirm wraps the amqp.PublishWithDeferredConfirmWithContext using the internal [PublisherOptions]
 // cached when the publisher was created.
+//
+// When the channel is not in confirm mode (see
+// [PublisherOptions.WithConfirmationsCount]) the returned confirmation has no
+// amqp handle: [DeferredConfirmation.Enabled] reports false and
+// [DeferredConfirmation.Outcome] is already [ConfirmationDisabled]. The message
+// itself is published as usual.
 func (p *Publisher) PublishDeferredConfirm(msg amqp.Publishing) (*DeferredConfirmation, error) {
 	if p.channel.IsClosed() {
 		return nil, amqp.ErrClosed
@@ -152,6 +143,9 @@ func (p *Publisher) PublishDeferredConfirm(msg amqp.Publishing) (*DeferredConfir
 	}
 	confirmation.DeferredConfirmation, err = p.channel.PublishWithDeferredConfirmWithContext(
 		p.opt.Context, p.opt.Exchange, p.opt.Key, p.opt.Mandatory, p.opt.Immediate, msg)
+	if err == nil && !confirmation.Enabled() {
+		confirmation.Outcome = ConfirmationDisabled // confirm mode off: nothing to await
+	}
 
 	return confirmation, err
 }
@@ -169,6 +163,8 @@ func (p *Publisher) PublishWithOptions(opt PublisherOptions, msg amqp.Publishing
 }
 
 // PublishDeferredConfirmWithOptions wraps the amqp.PublishWithDeferredConfirmWithContext using the passed options.
+//
+// The confirm-mode caveat of [Publisher.PublishDeferredConfirm] applies here too.
 func (p *Publisher) PublishDeferredConfirmWithOptions(opt PublisherOptions, msg amqp.Publishing) (*DeferredConfirmation, error) {
 	if p.channel.IsClosed() {
 		return nil, amqp.ErrClosed
@@ -183,6 +179,9 @@ func (p *Publisher) PublishDeferredConfirmWithOptions(opt PublisherOptions, msg 
 	}
 	confirmation.DeferredConfirmation, err = p.channel.PublishWithDeferredConfirmWithContext(
 		opt.Context, opt.Exchange, opt.Key, opt.Mandatory, opt.Immediate, msg)
+	if err == nil && !confirmation.Enabled() {
+		confirmation.Outcome = ConfirmationDisabled // confirm mode off: nothing to await
+	}
 
 	return confirmation, err
 }
@@ -202,7 +201,7 @@ func (p *Publisher) AwaitStatus(established bool, timeout time.Duration) bool {
 
 // AwaitManager waits till the managing goroutine is in the desired state or timeout expires.
 // Provided as a helper tool to confirm the lifespan of the Connection has expired
-// (no goroutine leak) when closed and not usually called from the user application layer.
+// (no goroutine leak) and not usually called from the user application layer.
 // It delegates operation to the supporting [Channel].
 func (p *Publisher) AwaitManager(active bool, timeout time.Duration) bool {
 	return p.channel.AwaitManager(active, timeout)

@@ -114,7 +114,7 @@ declaration.)
 - **Events** (`events.go`, `eventtype_string.go`): `Event{SourceType ClientType,
   SourceName, TargetName string, Kind EventType, Err OptionalError}`; 16 `EventType`
   constants (`EventUp` … `EventUnrecoverable`); `ClientType` with `CliConnection`/`CliChannel`.
-- **Confirmations** (`publisher.go`, `confirmationoutcome_string.go`):
+- **Confirmations** (`publisher_confirmation.go`, `confirmationoutcome_string.go`):
   `DeferredConfirmation{ *amqp.DeferredConfirmation; Outcome ConfirmationOutcome;
   RequestSequence uint64; ChannelName, Queue string }`; `ConfirmationOutcome` constants
   `ConfirmationTimeOut`, `ConfirmationClosed`, `ConfirmationDisabled`,
@@ -203,11 +203,17 @@ declaration.)
   concurrent contract: `0` means unlimited to the broker, so the worker pool alone caps
   callbacks at `N`; its record processor must be concurrency-safe and must not rely on
   processing order.
-- **Confirmation mode:** armed only when `ConfirmationCount > 0`; a zero count disables
-  it entirely (every `AwaitDeferredConfirmation` then yields `ConfirmationDisabled`).
+- **Confirmation mode:** armed only when `ConfirmationCount > 0`; a zero (or negative)
+  count disables it entirely, so publishes are fire-and-forget, the default
+  notify-publish callback raises no `EventMessagePublished`, and
+  `PublishDeferredConfirm*` returns a wrapper with no amqp handle
+  (`Enabled() == false`, `Outcome == ConfirmationDisabled` set at publish time).
+  `Wait`/`Acked`/`Done` on the wrapper are nil-safe; promoted fields such as
+  `DeliveryTag` are only valid while `Enabled()`.
   `PublishDeferredConfirm*` captures `RequestSequence` via `GetNextPublishSeqNo()`
   before publishing; `AwaitDeferredConfirmation` resolves exactly one outcome:
-  timer expired → `ConfirmationTimeOut`, publisher ctx done → `ConfirmationClosed`,
+  no handle → `ConfirmationDisabled` (immediate, no timer), timer expired →
+  `ConfirmationTimeOut`, publisher ctx done → `ConfirmationClosed`,
   `RequestSequence > DeliveryTag` → `ConfirmationPrevious`, else `Acked()` →
   `ConfirmationACK`, else `ConfirmationNAK`.
 - **Publish preconditions:** `Publisher.Publish*` check `channel.IsClosed()` first and

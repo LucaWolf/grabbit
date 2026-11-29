@@ -6,7 +6,7 @@ import "context"
 // behavior and indicating to the supporting channel that publishing
 // operations are enabled.
 type PublisherUsageOptions struct {
-	ConfirmationCount  int  // size of publishing confirmations over the amqp channel
+	ConfirmationCount  int  // size of publishing confirmations over the amqp channel; 0 disables confirm mode
 	ConfirmationNoWait bool // publisher confirmation mode parameter
 	IsPublisher        bool // indicates if this chan is used for publishing
 
@@ -26,6 +26,9 @@ type PublisherOptions struct {
 // DefaultPublisherOptions creates some sane defaults for publishing messages.
 // Note: The Message/payload itself must still be an amqp.Publishing object,
 // fully under application's control.
+//
+// Confirmation mode is enabled by default (a 10-deep confirmation buffer). Pass
+// [PublisherOptions.WithConfirmationsCount](0) to publish fire-and-forget.
 func DefaultPublisherOptions() PublisherOptions {
 	return PublisherOptions{
 		PublisherUsageOptions: PublisherUsageOptions{
@@ -95,6 +98,24 @@ func (opt *PublisherOptions) WithImmediate(immediate bool) *PublisherOptions {
 
 // WithConfirmationsCount sets the number of confirmations required (capacity of amqp.Confirmation).
 // Pass a zero value to disable the publishing confirmation mechanism.
+//
+// Disabling means the publisher channel is not put into confirm mode: publishes are
+// fire-and-forget and the broker sends no acknowledgements. Consequences:
+//   - [Publisher.Publish] only reports transport errors, not broker rejections or
+//     dropped messages;
+//   - the default [CallbackNotifyPublish] stops firing, so no
+//     [EventMessagePublished] events are raised;
+//   - [Publisher.PublishDeferredConfirm] yields a confirmation without an amqp
+//     handle ([DeferredConfirmation.Enabled] false, outcome
+//     [ConfirmationDisabled]).
+//
+// Useful for loss-tolerant or high-rate traffic (metrics, logs, expirable/derivable
+// data) where the per-message acknowledgement cost is not worth paying.
+//
+// Note: AMQP does not allow confirm mode and transactions on the same channel, so
+// transactional work must use a plain [Channel] (via [NewChannel]), which never
+// selects confirm mode. Setting the count below zero behaves like zero.
+//
 // Returns the updated PublisherOptions.
 func (opt *PublisherOptions) WithConfirmationsCount(count int) *PublisherOptions {
 	opt.ConfirmationCount = count

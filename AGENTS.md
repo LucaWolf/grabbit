@@ -60,6 +60,8 @@ All three constructors accept variadic `WithOptionFunc` to configure the object.
 ## Publisher Confirmations & Deferred Confirms
 
 - **Default confirmation count**: 10 (set via `PublisherUsageOptions.ConfirmationCount`).
+  A zero or negative count disables confirm mode (fire-and-forget): no `EventMessagePublished`, and `PublishDeferredConfirm` returns a wrapper without an amqp handle (`conf.Enabled() == false`, outcome `ConfirmationDisabled`, set at publish time). `conf.Wait()/Acked()/Done()` are nil-safe; promoted fields like `conf.DeliveryTag` are only valid while `Enabled()`.
+- Confirm mode and AMQP transactions cannot share a channel (the broker rejects `confirm.select` after `tx.select`), so transactional publishing belongs on a plain `NewChannel` (never in confirm mode).
 - To publish with deferred confirms: use `p.PublishDeferredConfirm(msg)` which returns a `*DeferredConfirmation`, then call `p.AwaitDeferredConfirmation(d, timeout)`.
 - **Never mix `Publish` and `PublishDeferredConfirm` on the same channel without understanding the outcome flow** — they use different underlying AMQP methods.
 - If `ConfirmationNoWait` is true, confirmation mode is blocked on the channel.
