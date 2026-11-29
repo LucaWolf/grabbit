@@ -1,0 +1,64 @@
+name: Trivy
+
+# Dependency vulnerability scanning. CodeQL (codeql.yml) covers the code we write;
+# Trivy covers what we depend on, including the Go module graph resolved from
+# go.mod/go.sum. Findings land in code scanning as SARIF, and the run fails on a
+# CRITICAL/HIGH vulnerability that has a fix available (ignore-unfixed), so a
+# report of an unfixable dependency does not block unrelated work.
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  schedule:
+    # Weekly, so a vulnerability disclosed against an unchanged dependency graph
+    # still surfaces (a new advisory needs no commit).
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vulnerability_scan:
+    name: Vulnerability scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # upload the SARIF report to code scanning
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Scan dependencies
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-results.sarif
+          limit-severities-for-sarif: true
+          # Pinned so the reported set does not drift with the action's default
+          # Trivy version; bump deliberately.
+          version: v0.76.2
+          # Fail the job on a fixed CRITICAL/HIGH finding. The SARIF file is
+          # written before the exit code is applied, so the upload below still has
+          # data when this step fails.
+          exit-code: '1'
+          # The developer tooling vendored under .kilo is not part of the library's
+          # dependency surface, and the HA cluster state is generated locally.
+          skip-dirs: .kilo,bin,examples/lavinmq-ha/lavin-data,examples/lavinmq-ha/etcd-data
+
+      - name: Upload findings to code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy
+        # Pull requests from forks do not receive security-events: write, and a
+        # tooling failure must not mask the scan result above.
+        continue-on-error: true
