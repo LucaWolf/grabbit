@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	latch "github.com/LucaWolf/go-notifying-latch"
@@ -20,6 +21,7 @@ type Connection struct {
 	opt       ConnectionOptions    // user parameters
 	connected latch.NotifyingLatch // establishment internally tracked status
 	managed   latch.NotifyingLatch // managing goroutine status
+	closing   atomic.Bool          // termination requested on this side (see recover)
 }
 
 // AwaitManager waits till the managing goroutine is in the desired state or timeout expires.
@@ -243,6 +245,15 @@ func (conn *Connection) manage(config amqp.Config) {
 // resets the base connection and raises an event to notify the notifier about the connection
 // being closed. Finally, it checks if the error is set and starts the reconnection loop.
 //
+// A close notifier that is already closed when it is registered carries no error,
+// exactly like a close requested through [Connection.Close]. Only the latter is
+// graceful: amqp091-go closes the receiver without an error whenever
+// [amqp.Connection.NotifyClose] is called on a connection that is already down,
+// so an error-less notification this side did not ask for means the new
+// connection died before anything was watching it. Treating that as graceful
+// would end the managing goroutine with nothing left to reconnect (see
+// ADR-0010); it is recovered instead, after an interruptible pause.
+//
 // Parameters:
 //   - config: the AMQP configuration to reconnect with.
 //   - err: an optional error that occurred during the connection.
@@ -251,6 +262,11 @@ func (conn *Connection) manage(config amqp.Config) {
 // Returns:
 //   - a boolean indicating if the recovery was successful.
 func (conn *Connection) recover(config amqp.Config, err OptionalError, notifierStatus bool) bool {
+	unwatched := !err.IsSet() && !notifierStatus && !conn.closing.Load() && conn.opt.ctx.Err() == nil
+	if unwatched {
+		err = SomeErrFromString("connection closed before its close notifier was registered")
+	}
+
 	Event{
 		SourceType: CliConnection,
 		SourceName: conn.opt.name,
@@ -270,7 +286,19 @@ func (conn *Connection) recover(config amqp.Config, err OptionalError, notifierS
 		}.raise(conn.opt.notifier)
 	}
 	// no err means gracefully closed on demand
-	return err.IsSet() && conn.reconnectLoop(config)
+	if !err.IsSet() {
+		return false
+	}
+
+	if unwatched {
+		// Do not spin: a peer that drops every new link during the install window
+		// would otherwise reconnect at full speed. Interruptible like every other wait.
+		if !delayerCompleted(conn.opt.ctx, conn.opt.delayer, 1) {
+			return false
+		}
+	}
+
+	return conn.reconnectLoop(config)
 }
 
 // rebase establishes a new base connection to the AMQP server using the given configuration.

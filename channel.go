@@ -3,6 +3,7 @@ package grabbit
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	trace "github.com/LucaWolf/grabbit/internal/traceutils"
@@ -21,6 +22,7 @@ type Channel struct {
 	notifiers persistentNotifiers  // amqp channel operational notifiers
 	connected latch.NotifyingLatch // establishment internally tracked status
 	managed   latch.NotifyingLatch // managing goroutine status
+	closing   atomic.Bool          // termination requested on this side (see recover)
 }
 
 // AwaitManager waits till the managing goroutine is in the desired state or timeout expires.
@@ -140,7 +142,7 @@ func (ch *Channel) pause(value bool) {
 // Loop contract — the guards below fall into three groups on purpose, so that a
 // future reader can tell what may be simplified and what may not:
 //
-// Fixes (this library's own defects, see ADR-0009):
+// Fixes (this library's own defects, see ADR-0009, ADR-0010):
 //   - the context tests at the top of each iteration and in reconnectLoop, plus
 //     the interruptible pause after a failed refreshNotifiers. Without them a
 //     healthy connection keeps rebase succeeding, so Close (or a cancelled parent
@@ -149,6 +151,10 @@ func (ch *Channel) pause(value bool) {
 //     replayed forever at ~800ms per attempt.
 //   - rebase releases the base channel it displaces, so unattended recovery cannot
 //     accumulate open channels up to the broker's channel_max.
+//   - an error-less close notification is graceful only when this side asked for
+//     it: a base channel that died inside the install window (before its notifier
+//     was registered) is rebuilt instead of ending the loop with the connection
+//     still healthy (ADR-0010).
 //
 // Mitigations (amqp091-go gaps, not fixable from here):
 //   - the notifier channels are buffered (see refreshNotifiers): a delivery into an
@@ -269,12 +275,34 @@ func (ch *Channel) abandon() {
 // Returns:
 //   - a boolean value indicating whether the recovery was successful.
 //
+// A close notifier that is already closed when it is registered carries no error,
+// exactly like a close requested through [Channel.Close]. Only the latter is
+// graceful: amqp091-go closes the receiver without an error whenever
+// [amqp.Channel.NotifyClose] is called on a channel that is already down, so an
+// error-less notification this side did not ask for means the new channel died
+// before anything was watching it — typically the connection failing while
+// topology is declared, which happens between the base channel being installed
+// and its notifiers being refreshed. Treating that as graceful would end the
+// managing goroutine with a healthy connection and a publisher that can never
+// publish again (see ADR-0010); it is recovered instead, after an interruptible
+// pause.
+//
 // A refused consume is terminal: the requested consume cannot succeed while its
 // cause stands (another exclusive consumer, a missing queue, a locked queue,
 // drifted parameters), so repeating the identical request only tears down and
 // rebuilds a channel forever. Such a refusal ends this Channel instead; see
 // ADR-0009.
 func (ch *Channel) recover(err OptionalError, notifierStatus bool, refused bool) bool {
+	// A connection closed on this side takes its channels with it: the driver
+	// broadcasts the close to every channel without an error, so the connection's
+	// own flag has to count as "requested here" too, or closing a connection would
+	// surface as a channel failure and a reconnect attempt.
+	unwatched := !refused && !err.IsSet() && !notifierStatus &&
+		!ch.closing.Load() && !ch.conn.closing.Load() && ch.opt.ctx.Err() == nil
+	if unwatched {
+		err = SomeErrFromString("channel closed before its close notifier was registered")
+	}
+
 	ch.connected.Lock()
 	Event{
 		SourceType: CliChannel,
@@ -309,6 +337,15 @@ func (ch *Channel) recover(err OptionalError, notifierStatus bool, refused bool)
 			Err:        err,
 		}.raise(ch.opt.notifier)
 		return false
+	}
+
+	if unwatched {
+		// Do not spin: a connection that keeps failing while the channel is
+		// installed would otherwise rebuild a base channel at full speed.
+		// Interruptible like every other wait (ADR-0006, ADR-0009).
+		if !delayerCompleted(ch.opt.ctx, ch.opt.delayer, 1) {
+			return false
+		}
 	}
 
 	return ch.reconnectLoop()

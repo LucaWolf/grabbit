@@ -20,6 +20,11 @@ func (conn *Connection) IsClosed() bool {
 // Close safely wraps the amqp connection Close and terminates the maintenance loop.
 // The inner base connection is reset and the context is cancelled.
 func (conn *Connection) Close() error {
+	// Recorded before the base connection is touched: the managing goroutine may
+	// observe the close notification (which carries no error) before the context
+	// is cancelled below, and must still read this as a close on demand (ADR-0010).
+	conn.closing.Store(true)
+
 	conn.baseConn.mu.Lock()
 	defer conn.baseConn.mu.Unlock()
 

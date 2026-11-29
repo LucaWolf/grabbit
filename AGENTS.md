@@ -116,6 +116,7 @@ All three constructors accept variadic `WithOptionFunc` to configure the object.
 - Exclusive consumers take the whole queue: any other consumer (same or different connection) is refused with `403 ACCESS_REFUSED`. grabbit treats that refusal (and `404`/`405`/`406`) as terminal: `EventConsume` → `EventDown` → `EventUnrecoverable`, then the channel stops recovering and reads closed. Recreate the consumer once the exclusive holder is gone — see `docs/adr/0009-broker-refusals-of-a-consume-are-terminal.md`.
 - `ConsumerNoWait` does not await the broker's answer, so a refusal arrives through the close notifier and stays on the recovery path (stoppable via `Close()`/context, not classified as terminal).
 - Registered amqp notifier channels are buffered on purpose (`Closed`, `Cancel`, `Flow`, `Return` = 1). An unbuffered notifier stalls the amqp dispatch goroutine and with it every RPC reply on that channel (amqp091-go#253).
+- An `EventDown` **with no error** means the close was requested on this side (`Close()` or a cancelled context). A link that dies inside the recovery install window — after the base object is set, before its close notifier is registered — used to read as a graceful close and end the loop silently; it is now rebuilt with a synthetic error (ADR-0010), so a dead publisher behind a healthy connection is a bug, not expected behaviour.
 
 ## What to Check First When Something Feels Off
 

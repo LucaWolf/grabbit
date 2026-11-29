@@ -24,6 +24,11 @@ func (ch *Channel) IsClosed() bool {
 // The inner base channel is reset and the context is cancelled. Operation is idempotent
 // to mirror the base amqp library contract.
 func (ch *Channel) Close() error {
+	// Recorded before the base channel is touched: the managing goroutine may
+	// observe the close notification (which carries no error) before the context
+	// is cancelled below, and must still read this as a close on demand (ADR-0010).
+	ch.closing.Store(true)
+
 	ch.baseChan.mu.Lock()
 	defer ch.baseChan.mu.Unlock()
 

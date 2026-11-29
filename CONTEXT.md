@@ -232,7 +232,15 @@ declaration.)
   context terminates them and closes the object. A Down/Recovering callback returning
   `false` aborts the loop. `recover()` reconnects only when the close error `IsSet()`
   (a graceful close terminates); a consumer-Cancel notification always re-enters the
-  reconnect loop. The retry counter wraps modulo 0xFFFF. Both notifier-refresh pauses
+  reconnect loop. An error-less close notification counts as graceful **only when this
+  side requested the close** (`Connection`/`Channel` carry a `closing` flag set before
+  the base object is touched, plus a cancelled context): a link that died inside the
+  install window — after the base object is set, before `NotifyClose` is registered —
+  is recovered with a synthetic error instead, because amqp091-go answers that
+  registration with an already closed, error-less receiver. The retry is preceded by
+  an interruptible `Delay(1)` pause so a peer that drops every new link cannot spin
+  the loop ([ADR-0010](./docs/adr/0010-an-unwatched-close-is-not-a-graceful-close.md)).
+  The retry counter wraps modulo 0xFFFF. Both notifier-refresh pauses
   are interruptible (`delayerCompleted`): the connection's manage loop waits
   `delayer.Delay(3)` (`connection.go`), the channel's manage loop does too
   (`channel.go`), and the channel's `manage`/`reconnectLoop` additionally test
