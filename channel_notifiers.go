@@ -29,11 +29,20 @@ func (ch *Channel) refreshNotifiers() error {
 		// unbuffered send would deadlock shutdown (and any worker settling a
 		// record behind the base channel mutex).
 		ch.notifiers.Closed = ch.baseChan.super.NotifyClose(make(chan *amqp.Error, 1))
-		ch.notifiers.Cancel = ch.baseChan.super.NotifyCancel(make(chan string))
+		// Buffered for the same reason as Closed: the amqp dispatch goroutine
+		// blocks while delivering a basic.cancel, and this channel is only read
+		// from manage's event select, which is not running during recovery. An
+		// unbuffered hand-off there stops every RPC reply for this channel,
+		// including the one Consume is waiting for (amqp091-go issue #253).
+		// Mitigation of a driver gap, not a fix — see the loop contract in manage.
+		ch.notifiers.Cancel = ch.baseChan.super.NotifyCancel(make(chan string, 1))
 		// publishers specific
 		if ch.opt.implParams.IsPublisher {
-			ch.notifiers.Flow = ch.baseChan.super.NotifyFlow(make(chan bool))
-			ch.notifiers.Returned = ch.baseChan.super.NotifyReturn(make(chan amqp.Return))
+			// Buffered for the same reason: Flow/Return are delivered by the same
+			// dispatch goroutine that must keep answering RPCs while a publish
+			// callback runs in manage (driver mitigation, see manage's contract).
+			ch.notifiers.Flow = ch.baseChan.super.NotifyFlow(make(chan bool, 1))
+			ch.notifiers.Returned = ch.baseChan.super.NotifyReturn(make(chan amqp.Return, 1))
 
 			// zero channel capacity indicates client disables confirmations
 			if ch.opt.implParams.ConfirmationCount > 0 {

@@ -10,7 +10,7 @@ the corrections-only predecessor and is published separately.
 | Area | Remediation batched release | Fast-follow minor (`v1.2.0`) |
 | --- | --- | --- |
 | Scope | Corrections only | Additive per-record consumer dispatch |
-| Public API | No additions or removals | New consumer option, record callback, outcome enum |
+| Public API | No removals; adds the `EventUnrecoverable` event kind | New consumer option, record callback, outcome enum |
 | Consumer default | Unchanged: sequential batches, manual ack, prefetch 1 | Sequential default; new option is off (zero), negative also means sequential |
 | Dispatch | Sequential batch fill and flush timer | Opt-in per-record worker pool; no batch fill, timer, or flush events |
 | Ack settlement | Existing batch bulk-ack gate | Library-owned per-record settlement with `multiple=false` |
@@ -21,6 +21,8 @@ the corrections-only predecessor and is published separately.
 | Topology recovery | Durable and ephemeral declared elements re-declared ([ADR-0003](./docs/adr/0003-recovery-redeclares-all-declared-topology.md)) | Unchanged |
 | Publisher callbacks | Default notify-publish sets `Err` only on failure | Unchanged |
 | Notifier retry | Interruptible connection manage-loop wait ([ADR-0006](./docs/adr/0006-connection-notifier-retry-is-interruptible.md)) | Unchanged |
+| Consume refusal | Terminal: `EventConsume` → `EventDown` → `EventUnrecoverable`, channel stops ([ADR-0009](./docs/adr/0009-broker-refusals-of-a-consume-are-terminal.md)) | Unchanged |
+| Channel `Close` | Terminates recovery in every state (interruptible wait + context tests) | Unchanged |
 | Examples | None | Tenth module `examples/per_record/` |
 | Migration | None; corrections preserve the API | None required; opt in via `WithProcessorConcurrency` |
 
@@ -42,6 +44,21 @@ existing behavior:
 - **Connection notifier retry is interruptible.** Cancelling the context while the
   base connection is unset now exits the manage loop instead of sleeping through
   the retry window ([ADR-0006](./docs/adr/0006-connection-notifier-retry-is-interruptible.md)).
+- **A refused consume is terminal instead of an endless recovery loop.** A broker
+  refusal of `basic.consume` (`403` exclusive use / `404` missing / `405` locked /
+  `406` drifted arguments) now raises `EventConsume`, then `EventDown`, then the new
+  `EventUnrecoverable`, and the channel stops recovering and reads closed; the
+  application recreates the consumer. Previously the identical request was replayed
+  roughly every 800 ms forever, which never converged and left the manage goroutine
+  running ([ADR-0009](./docs/adr/0009-broker-refusals-of-a-consume-are-terminal.md)).
+- **Channel `Close` terminates recovery in every state.** The channel manage loop used
+  a bare `time.After` after a failed notifier refresh and never re-tested the context
+  before a `rebase`, so `Close()` could not stop a channel that kept rebuilding while
+  the connection stayed healthy (one leaked amqp channel per cycle). It now waits
+  through `delayerCompleted` and tests `ctx.Err()`, and `rebase` closes the channel it
+  replaces. Notifier channels registered by the library are buffered
+  (`Closed`/`Cancel`/`Flow`/`Return` = 1) so a delivery cannot stall the amqp dispatch
+  goroutine (amqp091-go#253).
 
 The remediation release does not include the per-record feature below; that is the
 fast-follow minor's content.
@@ -65,8 +82,10 @@ fast-follow minor's content.
 - `(RecordOutcome).String() string` — generated stringer, covered by the repository's
   stringer guard test.
 
-No new event kinds, error types, or trace parameters were added. Ack, nack, and
-reject remain untraced per ADR-0005.
+No new event kinds, error types, or trace parameters were added by the per-record
+feature. (The corrective release above does add one event kind, `EventUnrecoverable`;
+it adds no error types — the refusal is classified in place and the event carries the
+broker's own `*amqp.Error`.) Ack, nack, and reject remain untraced per ADR-0005.
 
 ### Behavior on the concurrent path
 

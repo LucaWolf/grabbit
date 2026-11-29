@@ -111,6 +111,9 @@ All three constructors accept variadic `WithOptionFunc` to configure the object.
 - Consumer `Cancel()` enforces `noWait=false` — the server will be told the consumer is done and messages will be redistributed.
 - Topology `Declare` flag: elements with `Declare:false` are skipped entirely (even on initial setup). Use `WithChannelOptionTopology` to ensure topology is created.
 - Random consumer names: `RandConsumerName()` generates 8 random hex bytes; `DefaultConsumerOptions()` sets one automatically. If you provide your own name, ensure it's unique per connection.
+- Exclusive consumers take the whole queue: any other consumer (same or different connection) is refused with `403 ACCESS_REFUSED`. grabbit treats that refusal (and `404`/`405`/`406`) as terminal: `EventConsume` → `EventDown` → `EventUnrecoverable`, then the channel stops recovering and reads closed. Recreate the consumer once the exclusive holder is gone — see `docs/adr/0009-broker-refusals-of-a-consume-are-terminal.md`.
+- `ConsumerNoWait` does not await the broker's answer, so a refusal arrives through the close notifier and stays on the recovery path (stoppable via `Close()`/context, not classified as terminal).
+- Registered amqp notifier channels are buffered on purpose (`Closed`, `Cancel`, `Flow`, `Return` = 1). An unbuffered notifier stalls the amqp dispatch goroutine and with it every RPC reply on that channel (amqp091-go#253).
 
 ## What to Check First When Something Feels Off
 
@@ -120,3 +123,4 @@ All three constructors accept variadic `WithOptionFunc` to configure the object.
 4. Did you remember `WithAutoAck(true)` for auto-ack consumers?
 5. Is the topology `Declare` flag set correctly for your use case?
 6. Exponential backoff not slowing down? Check `DefaultDelayer.RetryCap` (default 7, clamped to max 10).
+7. Did a channel stop recovering with `EventUnrecoverable`? A consume was refused (exclusive holder, missing/locked queue, drifted arguments) — recreate the consumer; check the event's `Err` for the broker wording.

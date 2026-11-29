@@ -112,8 +112,8 @@ declaration.)
   Passive, Declare, Args}` with `GetRouting()` deriving binding direction from
   `IsDestination`; `TopologyBind{Enabled, Peer, Key, NoWait, Args}`.
 - **Events** (`events.go`, `eventtype_string.go`): `Event{SourceType ClientType,
-  SourceName, TargetName string, Kind EventType, Err OptionalError}`; 15 `EventType`
-  constants (`EventUp` … `EventDataPartial`); `ClientType` with `CliConnection`/`CliChannel`.
+  SourceName, TargetName string, Kind EventType, Err OptionalError}`; 16 `EventType`
+  constants (`EventUp` … `EventUnrecoverable`); `ClientType` with `CliConnection`/`CliChannel`.
 - **Confirmations** (`publisher.go`, `confirmationoutcome_string.go`):
   `DeferredConfirmation{ *amqp.DeferredConfirmation; Outcome ConfirmationOutcome;
   RequestSequence uint64; ChannelName, Queue string }`; `ConfirmationOutcome` constants
@@ -171,8 +171,10 @@ declaration.)
 - **Sequential batching:** deliveries accumulate up to `PrefetchCount`;
   `PrefetchTimeout` flushes partial batches (`EventDataPartial`, or `EventDataExhausted`
   when nothing pending); `DeliveriesProperties` are taken from the first delivery of
-  each batch. QoS errors only raise `EventQos` (consume proceeds anyway), consume errors
-  raise `EventConsume` and abort.
+  each batch. QoS errors only raise `EventQos` (consume proceeds anyway); a consume
+  request the broker refuses (`403`/`404`/`405`/`406`) raises `EventConsume`,
+  `EventDown`, and then `EventUnrecoverable`, and ends the channel
+  ([ADR-0009](./docs/adr/0009-broker-refusals-of-a-consume-are-terminal.md)).
 - **Concurrent dispatch:** a positive `ProcessorConcurrency` selects the per-record
   model fixed at construction. Workers pull deliveries directly from the feed (no
   dispatcher goroutine, no work channel); each record gets its own
@@ -224,14 +226,19 @@ declaration.)
   context terminates them and closes the object. A Down/Recovering callback returning
   `false` aborts the loop. `recover()` reconnects only when the close error `IsSet()`
   (a graceful close terminates); a consumer-Cancel notification always re-enters the
-  reconnect loop. The retry counter wraps modulo 0xFFFF. On notifier-acquisition
-  failure the connection's manage loop waits an interruptible `delayer.Delay(3)`
-  backoff (`connection.go`, `delayerCompleted`) so cancellation always exits; the
-  channel's manage loop waits a flat `delayer.Delay(3)` (`channel.go:159`) after its
-  own context-aware `recover` call. Both re-arm a 120-second anti-hot-loop
-  `time.After` timer per iteration (`connection.go:229`, `channel.go:197`).
-  `RetryCap` clamps the delay exponent, not the attempt count
-  (see [ADR-0006](./docs/adr/0006-connection-notifier-retry-is-interruptible.md)).
+  reconnect loop. The retry counter wraps modulo 0xFFFF. Both notifier-refresh pauses
+  are interruptible (`delayerCompleted`): the connection's manage loop waits
+  `delayer.Delay(3)` (`connection.go`), the channel's manage loop does too
+  (`channel.go`), and the channel's `manage`/`reconnectLoop` additionally test
+  `ctx.Err()` before each attempt, so cancellation always exits even when `rebase`
+  keeps succeeding. Both re-arm a 120-second anti-hot-loop `time.After` timer per
+  iteration (`connection.go`, `channel.go`). `RetryCap` clamps the delay exponent, not
+  the attempt count (see
+  [ADR-0006](./docs/adr/0006-connection-notifier-retry-is-interruptible.md)).
+  The one non-recoverable error class is a broker refusal of the consume request
+  (`consumeRefused`): `recover` ends the channel and raises `EventUnrecoverable`
+  instead of retrying (see
+  [ADR-0009](./docs/adr/0009-broker-refusals-of-a-consume-are-terminal.md)).
 - **Events are lossy:** `raise` uses a non-blocking send with `default` — events are
   silently dropped when the user's notification channel buffer is full.
 - **`AwaitStatus` is the supported state probe:** the connected latches track state
@@ -246,6 +253,14 @@ declaration.)
   `NotifyFlow` / `NotifyReturn` / `NotifyCancel` / `NotifyConfirm` / `NotifyPublish`
   **close the caller-supplied channel(s)** instead of returning them open
   (`channel_safewrappers.go:300-361`).
+- **Notifier buffers:** the amqp notifier channels grabbit registers are buffered
+  (`Closed` 1, `Cancel` 1, `Flow` 1, `Return` 1; `Published` = `ConfirmationCount`).
+  A delivery into an unbuffered notifier blocks the amqp dispatch goroutine, which
+  also stops every RPC reply on that channel (amqp091-go issue #253). This is a
+  mitigation of a driver gap, not a fix: a wedged driver call still holds
+  `SafeBaseChan.mu`. The fix-vs-mitigation split is spelled out in the `manage`
+  loop contract and
+  [ADR-0009](./docs/adr/0009-broker-refusals-of-a-consume-are-terminal.md).
 - **Raw access contract:** `SafeBaseChan.Super()` / `SafeBaseConn.Super()` only briefly
   RLock; direct amqp use must be bracketed with the provided `Lock/Unlock` (or
   `RLock/RUnlock`) or recovery is locked out.
@@ -263,7 +278,7 @@ declaration.)
   unconditionally per return.
 - **Stringer guards:** `clienttype_string.go`, `eventtype_string.go`,
   `confirmationoutcome_string.go`, and `recordoutcome_string.go` carry guard arrays that turn
-  enum drift into compile errors (2 `ClientType` values, 15 `EventType` values,
+  enum drift into compile errors (2 `ClientType` values, 16 `EventType` values,
   6 `ConfirmationOutcome` values, 3 `RecordOutcome` values).
 - **Separate connections advised:** `NewConsumer`'s doc comment (consumer.go:51)
   recommends separate connections for publish and consume workloads.

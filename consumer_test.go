@@ -2,6 +2,7 @@ package grabbit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"reflect"
@@ -301,6 +302,7 @@ func TestConsumerExclusive(t *testing.T) {
 		Up:            &SafeCounter{},
 		MsgPublished:  &SafeCounter{},
 		DataExhausted: &SafeCounter{},
+		Unrecoverable: &SafeCounter{},
 	}
 	go procStatusEvents(ctxMaster, statusCh, chCounters, &recoveringCallbackCounter)
 
@@ -365,25 +367,36 @@ func TestConsumerExclusive(t *testing.T) {
 	if !alphaConsumer.AwaitStatus(true, LongPoll.Timeout) {
 		t.Fatal("alphaConsumer not ready yet")
 	}
-	// nothing for this guy on the same queue, different connection though
-	// THIS NOT WORKING due to amqp dead-locks on the super channel "Consume()"
-	// optConsumerBeta := DefaultConsumerOptions()
-	// optConsumerBeta.
-	// 	WithQueue(QueueName).
-	// 	WithPrefetchTimeout(ShortPoll.Timeout).
-	// 	WithPrefetchCount(CONSUMER_BATCH_SIZE).
-	// 	WithName("consumer.beta").
-	// 	WithExclusive(false)
-	// // try with own connection, so far this blocked on same connection
-	// betaConsumer := NewConsumer(conn,
-	// 	optConsumerBeta,
-	// 	WithChannelOptionName("chan.beta"),
-	// 	WithChannelOptionProcessor(MsgHandlerQoS(qosCounter, countAckBeta, CONSUMER_BATCH_SIZE)),
-	// )
-	// if !betaConsumer.AwaitStatus(false, LongPoll.Timeout) {
-	// 	t.Fatal("betaConsumer should be in lock/not ready yet state due to alphaConsumer")
-	// }
-	// betaConsumer.Close()
+	// the queue is taken by alpha: a second consumer cannot be attached, and the
+	// broker refusal is terminal for beta instead of an endless recovery loop
+	betaOpt := DefaultConsumerOptions()
+	betaOpt.
+		WithQueue(QueueName).
+		WithPrefetchTimeout(ShortPoll.Timeout).
+		WithPrefetchCount(CONSUMER_BATCH_SIZE).
+		WithName("consumer.beta").
+		WithExclusive(false)
+	betaConsumer := NewConsumer(conn,
+		betaOpt,
+		WithChannelOptionName("chan.beta"),
+		WithChannelOptionProcessor(MsgHandlerQoS(qosCounter, countAckBeta, CONSUMER_BATCH_SIZE)),
+		WithChannelOptionNotification(statusCh),
+	)
+	if !betaConsumer.AwaitStatus(false, LongPoll.Timeout) {
+		t.Error("betaConsumer should be refused by the exclusive consumer")
+	}
+	if !ConditionWait(ctxMaster, chCounters.Unrecoverable.NotZero, LongPoll) {
+		t.Fatal("betaConsumer should have reported an unrecoverable consume refusal")
+	}
+	if !betaConsumer.AwaitManager(false, LongPoll.Timeout) {
+		t.Error("betaConsumer manager should have stopped after the refusal")
+	}
+	if !betaConsumer.Channel().IsClosed() {
+		t.Error("betaConsumer channel should be closed after the refusal")
+	}
+	if err := betaConsumer.Close(); err != nil && !errors.Is(err, amqp.ErrClosed) {
+		t.Errorf("betaConsumer close: %v", err)
+	}
 
 	// push all the messages
 	if _, err := PublishMsgBulkOptions(publisher, optPub, MSG_COUNT, "exch.default"); err != nil {

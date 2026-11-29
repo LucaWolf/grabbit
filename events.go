@@ -30,6 +30,11 @@ const (
 	EventDefineTopology
 	EventDataExhausted
 	EventDataPartial
+	// EventUnrecoverable: the component stopped recovering because the broker
+	// refused an operation in a way that repeating the identical request cannot
+	// fix (e.g. a consume refused with 403/404/405/406). The application must
+	// recreate the component; see [Channel.recover] and ADR-0009.
+	EventUnrecoverable
 )
 
 // Event defines a simple body structure for the alerts received

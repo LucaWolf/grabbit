@@ -145,11 +145,21 @@ func (opt *ConsumerOptions) WithAutoAck(autoAck bool) *ConsumerOptions {
 }
 
 // WithExclusive sets whether the consuming mode should be exclusive.
-// Returns the updated ConsumerOptions.
 //
-// WARNING: a true exclusive consumer blocks all other consumers on the same queue
-// regardless of (using different) connection and channel.
+// An exclusive consumer takes the whole queue: the broker refuses every other
+// consumer of that queue with 403 ACCESS_REFUSED, regardless of connection or
+// channel sharing. Because the refusal is a channel-level exception the broker
+// closes the offending channel, and repeating the request cannot succeed while
+// the exclusive consumer holds the queue.
+//
+// grabbit therefore stops recovering such a channel instead of retrying forever:
+// it raises [EventConsume] with the broker error, then [EventUnrecoverable], and
+// the channel stays down (see ADR-0009). Recreate the consumer once the
+// exclusive holder is gone, or give each exclusive consumer its own queue.
+//
 // Ref: https://github.com/rabbitmq/amqp091-go/issues/253
+//
+// Returns the updated ConsumerOptions.
 func (opt *ConsumerOptions) WithExclusive(exclusive bool) *ConsumerOptions {
 	opt.ConsumerExclusive = exclusive
 	return opt
@@ -163,6 +173,11 @@ func (opt *ConsumerOptions) WithNoLocal(noLocal bool) *ConsumerOptions {
 }
 
 // WithNoWait sets whether the noWaiting consuming channel mode.
+//
+// With true the consume request is not awaited, so a broker refusal arrives
+// asynchronously through the close notifier and stays on the recovery path: this
+// channel is not classified as unrecoverable (see [WithExclusive] and ADR-0009),
+// and only Close or context cancellation ends it.
 // Returns the updated ConsumerOptions.
 func (opt *ConsumerOptions) WithNoWait(noWait bool) *ConsumerOptions {
 	opt.ConsumerNoWait = noWait

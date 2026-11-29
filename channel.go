@@ -137,6 +137,32 @@ func (ch *Channel) pause(value bool) {
 // paused status, published confirmations, returned messages, closed
 // errors, and cancellation reasons.
 //
+// Loop contract — the guards below fall into three groups on purpose, so that a
+// future reader can tell what may be simplified and what may not:
+//
+// Fixes (this library's own defects, see ADR-0009):
+//   - the context tests at the top of each iteration and in reconnectLoop, plus
+//     the interruptible pause after a failed refreshNotifiers. Without them a
+//     healthy connection keeps rebase succeeding, so Close (or a cancelled parent
+//     context) could not stop a channel whose setup keeps failing.
+//   - a consume the broker refuses ends the loop through recover instead of being
+//     replayed forever at ~800ms per attempt.
+//   - rebase releases the base channel it displaces, so unattended recovery cannot
+//     accumulate open channels up to the broker's channel_max.
+//
+// Mitigations (amqp091-go gaps, not fixable from here):
+//   - the notifier channels are buffered (see refreshNotifiers): a delivery into an
+//     unbuffered notifier blocks the driver's per-channel dispatch goroutine and
+//     with it every RPC reply for this channel, including the one Consume waits on
+//     (amqp091-go#253). Buffering removes one trigger; it does not fix the driver.
+//   - accepted residual risk: a driver call that never returns still holds
+//     baseChan.mu, so guarded operations and Close block behind it. The driver
+//     exposes no RPC timeout, so no loop here can recover it; only dropping the
+//     connection ends the hang.
+//
+// Unchanged: caller-driven abandonment through a Down/Recovering callback
+// returning false, and through context cancellation or Close.
+//
 // Parameters:
 //   - ch: a pointer to the Channel object.
 //
@@ -145,6 +171,16 @@ func (ch *Channel) manage() {
 	recovering := true
 
 	for {
+		// Fix, not driver hardening: a cancelled context must end the loop even
+		// while the channel is still establishing. The recovering branch below
+		// never reaches the event select, and rebase keeps succeeding whenever the
+		// connection is healthy, so without this check Close (or a cancelled parent
+		// context) would leave the goroutine recovering forever (ADR-0009).
+		if ch.opt.ctx.Err() != nil {
+			ch.abandon()
+			return
+		}
+
 		if recovering {
 			if err := ch.refreshNotifiers(); err == nil {
 				// delayed considered completion: there might be functionality
@@ -153,10 +189,20 @@ func (ch *Channel) manage() {
 				recovering = false
 			} else {
 				// cannot do these basics even after a recovery/initial link-up?
-				if !ch.recover(SomeErrFromError(err, true), true) {
+				// refreshNotifiers only returns an error from the consume request
+				// (publisher confirm failures are raised as events), so a refusal
+				// code here is a consume the broker will keep refusing.
+				// Fix, not driver hardening: replaying it never converges (ADR-0009).
+				if !ch.recover(SomeErrFromError(err, true), true, consumeRefused(err)) {
 					return
 				}
-				<-time.After(ch.opt.delayer.Delay(3))
+				// Fix, not driver hardening: an interruptible retry, because a
+				// successful rebase above must not hide an abandoned channel.
+				// (ADR-0006 covers the connection twin.)
+				if !delayerCompleted(ch.opt.ctx, ch.opt.delayer, 3) {
+					ch.abandon()
+					return
+				}
 				continue
 			}
 		}
@@ -166,8 +212,7 @@ func (ch *Channel) manage() {
 			innerLoop := false
 			select {
 			case <-ch.opt.ctx.Done():
-				ch.Close() // cancelCtx() called again but idempotent
-				ch.connected.Lock()
+				ch.abandon()
 				return
 			case status := <-ch.notifiers.Flow:
 				ch.pause(status)
@@ -182,14 +227,14 @@ func (ch *Channel) manage() {
 			case err, notifierStatus := <-ch.notifiers.Closed:
 				ch.baseChan.reset() // ASAP
 				ch.connected.Lock() // ASAP
-				if !ch.recover(SomeErrFromError(err, err != nil), notifierStatus) {
+				if !ch.recover(SomeErrFromError(err, err != nil), notifierStatus, false) {
 					return
 				}
 				recovering = true
 			case reason, notifierStatus := <-ch.notifiers.Cancel:
 				ch.baseChan.reset() // ASAP
 				ch.connected.Lock() // ASAP
-				if !ch.recover(SomeErrFromString(reason), notifierStatus) {
+				if !ch.recover(SomeErrFromString(reason), notifierStatus, false) {
 					return
 				}
 				recovering = true
@@ -204,16 +249,32 @@ func (ch *Channel) manage() {
 	}
 }
 
+// abandon closes the channel and marks it down as the manage loop exits.
+// Close is idempotent, so a channel already closed on demand (or replaced by a
+// broker error) is left as-is.
+func (ch *Channel) abandon() {
+	_ = ch.Close() // cancelCtx() called again but idempotent
+	ch.connected.Lock()
+}
+
 // recover recovers from a channel error and handles the necessary events and callbacks.
 //
 // Parameters:
 //   - ch: a pointer to the Channel object.
 //   - err: an OptionalError value representing the error occurred.
 //   - notifierStatus: a boolean indicating the status of the notifier.
+//   - refused: true when err is a consume request the broker refused (see
+//     [consumeRefused]); only the consumer setup path can know this.
 //
 // Returns:
 //   - a boolean value indicating whether the recovery was successful.
-func (ch *Channel) recover(err OptionalError, notifierStatus bool) bool {
+//
+// A refused consume is terminal: the requested consume cannot succeed while its
+// cause stands (another exclusive consumer, a missing queue, a locked queue,
+// drifted parameters), so repeating the identical request only tears down and
+// rebuilds a channel forever. Such a refusal ends this Channel instead; see
+// ADR-0009.
+func (ch *Channel) recover(err OptionalError, notifierStatus bool, refused bool) bool {
 	ch.connected.Lock()
 	Event{
 		SourceType: CliChannel,
@@ -235,7 +296,22 @@ func (ch *Channel) recover(err OptionalError, notifierStatus bool) bool {
 	}
 
 	// no err means gracefully closed on demand
-	return err.IsSet() && ch.reconnectLoop()
+	if !err.IsSet() {
+		return false
+	}
+
+	if refused {
+		ch.baseChan.reset() // nothing usable left behind
+		Event{
+			SourceType: CliChannel,
+			SourceName: ch.opt.name,
+			Kind:       EventUnrecoverable,
+			Err:        err,
+		}.raise(ch.opt.notifier)
+		return false
+	}
+
+	return ch.reconnectLoop()
 }
 
 // rebase establishes a new base channel to the AMQP server using the given configuration.
@@ -265,7 +341,15 @@ func (ch *Channel) rebase(retry int) bool {
 		optError = SomeErrFromError(err, true)
 		result = false
 	} else {
-		ch.baseChan.set(super)
+		// Release the channel being replaced. The broker has usually closed it
+		// already, but a rebase that was not preceded by a channel-level failure
+		// would otherwise leak one open channel per attempt until the broker's
+		// channel_max trips. This is a fix, not driver hardening (see the loop
+		// contract in [Channel.manage]). Close it outside the lock: it is an amqp
+		// call and must not block guarded operations on the new base channel.
+		if previous := ch.baseChan.set(super); previous != nil && !previous.IsClosed() {
+			_ = previous.Close()
+		}
 	}
 
 	Event{
@@ -282,12 +366,17 @@ func (ch *Channel) rebase(retry int) bool {
 // reconnectLoop is a function that performs a reconnection loop for a given channel.
 //
 // The function returns a boolean value, which indicates whether the reconnection loop was successful or not.
+// A cancelled context ends the loop before the next attempt: a successful rebase
+// must not hide an abandoned channel (fix, see the loop contract in [Channel.manage]).
 func (ch *Channel) reconnectLoop() bool {
 	retry := 0
 	for {
 		retry = (retry + 1) % 0xFFFF
 		// not wanted
 		if !callbackAllowedRecovery(ch.opt.cbReconnect, ch.opt.name, retry) {
+			return false
+		}
+		if ch.opt.ctx.Err() != nil {
 			return false
 		}
 

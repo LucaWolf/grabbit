@@ -1,11 +1,53 @@
 package grabbit
 
 import (
+	"errors"
 	"sync"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 )
+
+// AMQP channel-level reply codes with which a broker refuses a `basic.consume`.
+// See https://www.rabbitmq.com/docs/amqp-0-9-1-errata#soft-errors.
+const (
+	codeAccessRefused      = 403 // not permitted, e.g. queue "in exclusive use"
+	codeNotFound           = 404 // queue does not exist
+	codeResourceLocked     = 405 // queue is exclusive to another connection
+	codePreconditionFailed = 406 // queue/consumer arguments do not match
+)
+
+// consumeRefused reports whether the broker refused a consume request with one
+// of the codes above.
+//
+// The rejection is permanent while its cause stands and it is reported as a
+// channel-level exception, so the broker closes the whole channel. Retrying the
+// same request re-runs the whole recovery cycle (new channel, topology
+// re-declaration, identical refusal) without ever converging, therefore the
+// recovery loop stops instead (see ADR-0009).
+//
+// Only these four codes qualify. 5xx codes are connection-level hard errors that
+// the connection loop already handles, 530 (not-allowed) is a virtual-host
+// permission issue answered by reconnecting, and 504 (channel-error) is a
+// protocol/transport condition.
+//
+// The check is deliberately caller-scoped: the same codes reaching the channel
+// through the close notifier (a publish denied, an exchange or queue deleted under
+// a running component) stay recoverable, because re-declaring the topology can
+// repair them.
+func consumeRefused(err error) bool {
+	var failure *amqp.Error
+	if !errors.As(err, &failure) {
+		return false
+	}
+
+	switch failure.Code {
+	case codeAccessRefused, codeNotFound, codeResourceLocked, codePreconditionFailed:
+		return true
+	}
+
+	return false
+}
 
 // consumer sets up the amqp Deliveries feed for the given channel
 // (wraps the amqp.Channel.Consume method after setting the QoS).

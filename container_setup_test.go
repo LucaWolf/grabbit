@@ -557,6 +557,8 @@ type EventCounters struct {
 	MsgPublished  *SafeCounter // EventMessagePublished
 	MsgReceived   *SafeCounter // EventMessageReceived
 	Topology      *SafeCounter // EventDefineTopology
+	Consume       *SafeCounter // EventConsume (raised on consume failures)
+	Unrecoverable *SafeCounter // EventUnrecoverable
 }
 
 // evtAny returns the logical OR of the provides events (usually SafeCounter list)
@@ -697,6 +699,14 @@ func procStatusEvents(
 			case EventDefineTopology:
 				if eventCounters.Topology != nil {
 					eventCounters.Topology.RegisteredAdd(registries, event.SourceName, 1)
+				}
+			case EventConsume:
+				if eventCounters.Consume != nil {
+					eventCounters.Consume.RegisteredAdd(registries, event.SourceName, 1)
+				}
+			case EventUnrecoverable:
+				if eventCounters.Unrecoverable != nil {
+					eventCounters.Unrecoverable.RegisteredAdd(registries, event.SourceName, 1)
 				}
 			default:
 				if event.Err.IsSet() {

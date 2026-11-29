@@ -25,9 +25,10 @@ func TestEventType_String(t *testing.T) {
 		{"EventDefineTopology", EventDefineTopology, "DefineTopology"},
 		{"EventDataExhausted", EventDataExhausted, "DataExhausted"},
 		{"EventDataPartial", EventDataPartial, "DataPartial"},
+		{"EventUnrecoverable", EventUnrecoverable, "Unrecoverable"},
 		//----------------
 		{"out-of-bound-lower", EventUp - 1, "EventType(-1)"},
-		{"out-of-bound-upper", EventDataPartial + 1, "EventType(15)"},
+		{"out-of-bound-upper", EventUnrecoverable + 1, "EventType(16)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

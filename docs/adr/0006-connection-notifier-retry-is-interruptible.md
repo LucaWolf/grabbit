@@ -46,10 +46,11 @@ The two in-repo statements that suggested a retry-count cap are corrected:
 - Cancelling the context while the base connection is unset terminates the manage
   goroutine instead of leaking it; the suite-wide goleak harness can attribute any
   remaining leak to other work.
-- The guard is scoped to the connection's notifier-failure path. The channel's
-  notifier-failure pause stays a flat, non-interruptible `time.After`, but it is
-  bounded (it follows a `recover` call that already observed the context), so it
-  cannot spin forever.
+- The guard is scoped to the connection's notifier-failure path. **Corrected by
+  [ADR-0009](./0009-broker-refusals-of-a-consume-are-terminal.md):** the claim that
+  the channel's flat `time.After` pause "cannot spin forever" was wrong — a healthy
+  connection keeps `rebase` succeeding, so the loop ignored cancellation. The channel
+  twin now uses the same interruptible idiom plus an explicit context test.
 - The flat `Delay(3)` / `Delay(1)` cadences are recorded as known behavior.
   Unifying them with the saturating connection policy is deliberate future work,
   not part of this guard.
