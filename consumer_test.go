@@ -367,6 +367,11 @@ func TestConsumerExclusive(t *testing.T) {
 	if !alphaConsumer.AwaitStatus(true, LongPoll.Timeout) {
 		t.Fatal("alphaConsumer not ready yet")
 	}
+	// the channel being up does not prove the broker accepted the exclusive
+	// consume yet; wait for its view before asserting that beta is refused.
+	if !rmqc.awaitQueueConsumers(QueueName, 1, LongPoll) {
+		t.Fatal("broker did not register the exclusive consumer")
+	}
 	// the queue is taken by alpha: a second consumer cannot be attached, and the
 	// broker refusal is terminal for beta instead of an endless recovery loop
 	betaOpt := DefaultConsumerOptions()

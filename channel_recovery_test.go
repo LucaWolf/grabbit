@@ -99,6 +99,9 @@ func TestChannelCloseDuringRecoveryStopsManager(t *testing.T) {
 	if !alpha.AwaitStatus(true, LongPoll.Timeout) {
 		t.Fatal("exclusive consumer not ready")
 	}
+	if !rmqc.awaitQueueConsumers(QueueName, 1, LongPoll) {
+		t.Fatal("broker did not register the exclusive consumer")
+	}
 
 	// beta uses noWait so the refusal stays on the recoverable path
 	betaOpt := DefaultConsumerOptions()

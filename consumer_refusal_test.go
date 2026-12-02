@@ -89,6 +89,11 @@ func testConsumerExclusiveRefusal(t *testing.T, sameConnection bool) {
 	if !alpha.AwaitStatus(true, LongPoll.Timeout) {
 		t.Fatal("exclusive consumer not ready")
 	}
+	// AwaitStatus only reports the channel; wait for the broker to actually
+	// register the exclusive consume before beta competes for the queue.
+	if !rmqc.awaitQueueConsumers(QueueName, 1, LongPoll) {
+		t.Fatal("broker did not register the exclusive consumer")
+	}
 
 	betaConn := conn
 	if !sameConnection {
@@ -150,6 +155,11 @@ func testConsumerExclusiveRefusal(t *testing.T, sameConnection bool) {
 	var amqpErr *amqp.Error
 	if err := alpha.Close(); err != nil && !errors.Is(err, amqp.ErrClosed) && !errors.As(err, &amqpErr) {
 		t.Errorf("alpha close: %v", err)
+	}
+	// the cancellation is asynchronous on the broker; wait until the managed
+	// view shows no consumer left before proving a replacement is accepted.
+	if !rmqc.awaitQueueConsumers(QueueName, 0, LongPoll) {
+		t.Fatal("queue still has consumers after the exclusive holder left")
 	}
 
 	gammaConn := NewConnection(
@@ -224,6 +234,9 @@ func TestConsumeRefusalEventCarriesBrokerError(t *testing.T) {
 	defer alpha.Close()
 	if !alpha.AwaitStatus(true, LongPoll.Timeout) {
 		t.Fatal("exclusive consumer not ready")
+	}
+	if !rmqc.awaitQueueConsumers(QueueName, 1, LongPoll) {
+		t.Fatal("broker did not register the exclusive consumer")
 	}
 
 	betaOpt := DefaultConsumerOptions()

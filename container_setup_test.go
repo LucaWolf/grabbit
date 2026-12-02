@@ -277,6 +277,19 @@ func (r RMQC) awaitQueueDrained(queue string, poll EvtPollingPolicy) bool {
 	}, poll)
 }
 
+// awaitQueueConsumers polls until the broker reports exactly 'want' consumers
+// on the queue. AwaitStatus only proves that the consuming channel is up; the
+// basic.consume request may still be in flight, so tests that depend on a
+// consumer (or on its exclusive hold being gone) must wait for the broker's
+// view, not the channel's. LavinMQ's management view exposes the total consumer
+// count but not the exclusive tag, which is why the count is the signal.
+func (r RMQC) awaitQueueConsumers(queue string, want int, poll EvtPollingPolicy) bool {
+	return ConditionWait(context.Background(), func() bool {
+		info, err := r.Cli.GetQueue("/", queue)
+		return err == nil && info.Consumers == want
+	}, poll)
+}
+
 // requireQueueDrained fails the test with the management view when a queue
 // still holds ready or unacknowledged messages.
 func (r RMQC) requireQueueDrained(t *testing.T, queue string, poll EvtPollingPolicy) {
