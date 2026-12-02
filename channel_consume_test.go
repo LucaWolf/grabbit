@@ -177,8 +177,12 @@ func TestConcurrentConsumerRecoveryCompletion(t *testing.T) {
 	if !awaitInFlightZero(ctx, tracker, ShortPoll) {
 		t.Errorf("record callbacks still in flight after completion: %d", tracker.Current())
 	}
-	if max := tracker.Max(); max > WORKERS {
-		t.Errorf("peak concurrency = %d, want <= %d", max, WORKERS)
+	// A forced recovery may briefly overlap the old and the new generation's
+	// worker pools (the documented 2N transient, see TestConcurrentConsumerGenerationOverlap).
+	// The strict N bound is covered by TestConcurrentConsumerConcurrencyBound on a
+	// stable generation; this recovery scenario must only stay within 2N.
+	if max := tracker.Max(); max > 2*WORKERS {
+		t.Errorf("peak concurrency = %d, want <= %d", max, 2*WORKERS)
 	}
 
 	if err := consumer.Close(); err != nil {
