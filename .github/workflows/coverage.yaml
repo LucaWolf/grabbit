@@ -15,8 +15,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Test
-        run: go test -tags test_env -coverprofile coverage.out -v ./...
+      # The ten examples are runnable demos (package main), not library code and
+      # not unit-testable without a broker. Keep them out of the coverage profile
+      # so the badge reflects the library, but still verify that they compile.
+      - name: Test with coverage
+        run: go test -tags test_env -coverprofile coverage.out -v $(go list ./... | grep -v '/examples/')
+      - name: Build examples
+        run: go build ./examples/...
       - name: Coverage report
         uses: ncruces/go-coverage-report@v0
         with:

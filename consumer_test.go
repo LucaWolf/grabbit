@@ -706,3 +706,68 @@ func TestConcurrentConsumerRecordDispatch(t *testing.T) {
 		t.Error("consumer manager did not exit after Close")
 	}
 }
+
+func TestDefaultPayloadProcessor(t *testing.T) {
+	t.Run("ack failure is reported", func(t *testing.T) {
+		notifier := make(chan Event, 1)
+		ch := unitChannel(notifier)
+		props := &DeliveriesProperties{ConsumerTag: "tag"}
+		messages := []DeliveryData{{DeliveryTag: 11}}
+
+		// No base channel: Ack fails with amqp.ErrClosed.
+		defaultPayloadProcessor(props, messages, true, ch)
+
+		event := <-notifier
+		if event.Kind != EventMessageReceived {
+			t.Errorf("event = %v, want %v", event.Kind, EventMessageReceived)
+		}
+		if event.SourceName != "tag" {
+			t.Errorf("source = %q, want %q", event.SourceName, "tag")
+		}
+		if !event.Err.IsSet() {
+			t.Error("a failed ack should be reported on the event")
+		}
+	})
+
+	t.Run("no ack needed", func(t *testing.T) {
+		notifier := make(chan Event, 1)
+		ch := unitChannel(notifier)
+
+		defaultPayloadProcessor(&DeliveriesProperties{}, nil, true, ch)
+
+		event := <-notifier
+		if event.Kind != EventMessageReceived || event.Err.IsSet() {
+			t.Errorf("event = %+v, want an error-less %v", event, EventMessageReceived)
+		}
+	})
+}
+
+func TestDefaultRecordProcessor(t *testing.T) {
+	notifier := make(chan Event, 1)
+	ch := unitChannel(notifier)
+
+	outcome := ch.defaultRecordProcessor(&DeliveriesProperties{ConsumerTag: "tag"}, DeliveryData{DeliveryTag: 1})
+	if outcome != RecordAck {
+		t.Errorf("outcome = %v, want %v", outcome, RecordAck)
+	}
+
+	event := <-notifier
+	if event.Kind != EventMessageReceived || event.Err.IsSet() {
+		t.Errorf("event = %+v, want an error-less %v", event, EventMessageReceived)
+	}
+}
+
+func TestClientAvailableWithoutBase(t *testing.T) {
+	conn := &Connection{}
+	ch := &Channel{conn: conn}
+
+	consumer := &Consumer{channel: ch}
+	if connected, available := consumer.Available(); connected || available {
+		t.Errorf("Consumer.Available() = (%v, %v), want (false, false)", connected, available)
+	}
+
+	publisher := &Publisher{channel: ch}
+	if connected, available := publisher.Available(); connected || available {
+		t.Errorf("Publisher.Available() = (%v, %v), want (false, false)", connected, available)
+	}
+}

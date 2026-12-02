@@ -1,8 +1,11 @@
 package grabbit
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	amqp "github.com/rabbitmq/amqp091-go"
 )
 
 // TestDeferredConfirmationWithoutHandle covers the confirmation wrapper when the
@@ -39,5 +42,33 @@ func TestDeferredConfirmationWithoutHandle(t *testing.T) {
 
 	if got := (&Publisher{}).AwaitDeferredConfirmation(nil, time.Second); got != nil {
 		t.Error("awaiting a nil confirmation should return nil")
+	}
+}
+
+func TestAwaitDeferredConfirmationTimesOut(t *testing.T) {
+	// An amqp handle with a nil done channel cannot settle; only the timer arm
+	// can fire, which is exactly the timeout path under test.
+	d := &DeferredConfirmation{DeferredConfirmation: &amqp.DeferredConfirmation{}}
+	p := &Publisher{opt: PublisherOptions{Context: context.Background()}}
+
+	got := p.AwaitDeferredConfirmation(d, time.Millisecond)
+	if got != d {
+		t.Error("AwaitDeferredConfirmation() should return the supplied wrapper")
+	}
+	if got.Outcome != ConfirmationTimeOut {
+		t.Errorf("outcome = %v, want %v", got.Outcome, ConfirmationTimeOut)
+	}
+}
+
+func TestAwaitDeferredConfirmationPublisherContextClosed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	d := &DeferredConfirmation{DeferredConfirmation: &amqp.DeferredConfirmation{}}
+	p := &Publisher{opt: PublisherOptions{Context: ctx}}
+
+	got := p.AwaitDeferredConfirmation(d, time.Hour)
+	if got.Outcome != ConfirmationClosed {
+		t.Errorf("outcome = %v, want %v", got.Outcome, ConfirmationClosed)
 	}
 }

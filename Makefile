@@ -1,6 +1,9 @@
 GO ?= go
 TAGS ?= test_env
 PKGS ?= ./...
+# Demo programs are package main and have no unit tests; keep them out of the
+# coverage profile so the reported number describes the library itself.
+COVER_PKGS ?= $(shell go list $(PKGS) | grep -v '/examples/')
 LAVINMQ_HA_DIR ?= examples/lavinmq-ha
 
 .DEFAULT_GOAL := help
@@ -18,8 +21,8 @@ test: ## Run the test suite with trace instrumentation
 test-race: ## Run the test suite with the race detector
 	$(GO) test -race -tags $(TAGS) $(PKGS)
 
-cover: ## Run tests and print total statement coverage
-	$(GO) test -tags $(TAGS) -covermode=atomic -coverprofile=coverage.out $(PKGS)
+cover: ## Run library tests and print total statement coverage
+	$(GO) test -tags $(TAGS) -covermode=atomic -coverprofile=coverage.out $(COVER_PKGS)
 	@$(GO) tool cover -func=coverage.out | tail -1
 
 vet: ## Run go vet with trace instrumentation enabled

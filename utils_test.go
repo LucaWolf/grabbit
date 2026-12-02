@@ -1,8 +1,11 @@
 package grabbit
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	latch "github.com/LucaWolf/go-notifying-latch"
 )
 
 func TestClampInt(t *testing.T) {
@@ -83,5 +86,17 @@ func TestClampDuration(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("ClampDuration(%v, %v, %v) = %v, want %v", tt.x, tt.lower, tt.upper, got, tt.want)
 		}
+	}
+}
+
+func TestAwaitOnLatchZeroTimeout(t *testing.T) {
+	open := latch.NewLatch(false, "unit.open")
+	if !awaitOnLatch(&open, context.Background(), true, 0) {
+		t.Error("awaitOnLatch() should observe an already-unlocked latch")
+	}
+
+	closed := latch.NewLatch(true, "unit.closed")
+	if !awaitOnLatch(&closed, context.Background(), false, 0) {
+		t.Error("awaitOnLatch() should observe an already-locked latch")
 	}
 }

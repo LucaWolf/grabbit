@@ -227,15 +227,15 @@ must match on these exact `Name` and `Tag` values):
 ## Verification
 
 ```bash
-# Package tests (this package currently has no *_test.go files of its own;
-# the command compiles the package under the tag and runs any future tests):
+# Package tests: trace_handler_test.go covers the always-compiled harness,
+# trace_params_testing_test.go (test_env only) covers every emitter.
 go test -tags test_env ./internal/traceutils/...
 
 # Both build modes must compile:
 go build ./internal/traceutils/...              # no-op variant (!test_env)
 go build -tags test_env ./internal/traceutils/... # emitter variant (test_env)
 
-# Whole-module (local, repository root; CI runs the same flags WITHOUT a
-# package pattern, so it covers only the root package):
-go test -tags test_env -coverprofile coverage.out -v ./...
+# Library packages (local, repository root). Examples are package main demos
+# and are excluded from the coverage profile by CI and `make cover`:
+go test -tags test_env -coverprofile coverage.out -v $(go list ./... | grep -v '/examples/')
 ```

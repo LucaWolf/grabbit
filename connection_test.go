@@ -2,11 +2,13 @@ package grabbit
 
 import (
 	"context"
+	"errors"
 	"log"
 	"sync"
 	"testing"
 	"time"
 
+	latch "github.com/LucaWolf/go-notifying-latch"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -396,4 +398,131 @@ func TestConnectionRecoveryNotifier(t *testing.T) {
 		t.Fatal("timeout waiting for connection to recover")
 	}
 	log.Println("INFO: channel probed for UP after", time.Since(tConnectionKill))
+}
+
+const unitConnectionName = "conn.unit"
+
+func unitConnection(notifier chan Event) *Connection {
+	return &Connection{
+		opt: ConnectionOptions{
+			ctx:       context.Background(),
+			cancelCtx: func() {},
+			delayer:   zeroDelay{},
+			name:      unitConnectionName,
+			notifier:  notifier,
+		},
+		connected: latch.NewLatch(false, unitConnectionName),
+		managed:   latch.NewLatch(false, unitConnectionName),
+		blocked:   latch.NewLatch(false, unitConnectionName),
+	}
+}
+
+func TestConnectionSafeWrappersWithoutBase(t *testing.T) {
+	conn := unitConnection(make(chan Event, 4))
+
+	if !conn.IsClosed() {
+		t.Error("IsClosed() should be true without a base connection")
+	}
+	if conn.IsBlocked() {
+		t.Error("IsBlocked() should be false on a fresh connection")
+	}
+
+	ch, err := conn.Channel()
+	if ch != nil || !errors.Is(err, amqp.ErrClosed) {
+		t.Errorf("Channel() = (%v, %v), want (nil, %v)", ch, err, amqp.ErrClosed)
+	}
+
+	if err := conn.Close(); err != nil {
+		t.Fatalf("first Close() = %v, want nil", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("second Close() = %v, want nil", err)
+	}
+	if !conn.closing.Load() {
+		t.Error("Close() should record that the close was requested on this side")
+	}
+}
+
+func TestConnectionNotificationChannelsWithoutBase(t *testing.T) {
+	conn := &Connection{}
+
+	closed, blocked, err := conn.notificationChannels()
+	if closed != nil || blocked != nil {
+		t.Errorf("notificationChannels() = (%v, %v), want (nil, nil)", closed, blocked)
+	}
+	if err == nil {
+		t.Error("notificationChannels() should fail without a base connection")
+	}
+}
+
+func TestConnectionSetFlow(t *testing.T) {
+	notifier := make(chan Event, 4)
+	conn := unitConnection(notifier)
+
+	conn.setFlow(amqp.Blocking{Active: true, Reason: "memory alarm"})
+	event := <-notifier
+	if event.Kind != EventBlocked {
+		t.Errorf("event = %v, want %v", event.Kind, EventBlocked)
+	}
+	if !event.Err.IsSet() || event.Err.Error() != "memory alarm" {
+		t.Errorf("event error = %q, want %q", event.Err.Error(), "memory alarm")
+	}
+	if !conn.IsBlocked() {
+		t.Error("setFlow(active) should block the connection")
+	}
+
+	conn.setFlow(amqp.Blocking{Active: false})
+	event = <-notifier
+	if event.Kind != EventUnBlocked {
+		t.Errorf("event = %v, want %v", event.Kind, EventUnBlocked)
+	}
+	if conn.IsBlocked() {
+		t.Error("setFlow(inactive) should unblock the connection")
+	}
+}
+
+func TestConnectionRecoverWithoutBroker(t *testing.T) {
+	t.Run("down callback veto", func(t *testing.T) {
+		notifier := make(chan Event, 8)
+		conn := unitConnection(notifier)
+		conn.opt.cbDown = func(string, OptionalError) bool { return false }
+
+		if conn.recover(amqp.Config{}, SomeErrFromString("boom"), true) {
+			t.Error("recover() should stop when the down callback vetoes")
+		}
+		if event := <-notifier; event.Kind != EventDown {
+			t.Errorf("event = %v, want %v", event.Kind, EventDown)
+		}
+	})
+
+	t.Run("graceful close requested here", func(t *testing.T) {
+		notifier := make(chan Event, 8)
+		conn := unitConnection(notifier)
+		conn.closing.Store(true)
+
+		if conn.recover(amqp.Config{}, OptionalError{}, false) {
+			t.Error("recover() should stop on a graceful close")
+		}
+		if event := <-notifier; event.Kind != EventDown || event.Err.IsSet() {
+			t.Errorf("down event = %+v, want an error-less EventDown", event)
+		}
+		if event := <-notifier; event.Kind != EventClosed {
+			t.Errorf("event = %v, want %v", event.Kind, EventClosed)
+		}
+	})
+
+	t.Run("unwatched close retries interruptibly", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		notifier := make(chan Event, 8)
+		conn := unitConnection(notifier)
+		conn.opt.ctx = ctx
+		conn.opt.delayer = cancelOnDelay{cancel: cancel}
+
+		if conn.recover(amqp.Config{}, OptionalError{}, false) {
+			t.Error("recover() should stop when the retry pause is cancelled")
+		}
+		if event := <-notifier; event.Kind != EventDown || !event.Err.IsSet() {
+			t.Errorf("down event = %+v, want EventDown with a synthetic error", event)
+		}
+	})
 }

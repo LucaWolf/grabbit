@@ -924,3 +924,105 @@ func TestConcurrentConsumerGenerationOverlap(t *testing.T) {
 		t.Error("consumer manager did not exit after Close")
 	}
 }
+
+func TestChannelGobbleFlushesPendingBatchOnShutdown(t *testing.T) {
+	tests := []struct {
+		name string
+		stop func(cancel context.CancelFunc, feed chan amqp.Delivery)
+	}{
+		{
+			name: "context cancelled",
+			stop: func(cancel context.CancelFunc, _ chan amqp.Delivery) { cancel() },
+		},
+		{
+			name: "feed closed",
+			stop: func(_ context.CancelFunc, feed chan amqp.Delivery) { close(feed) },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			type processed struct {
+				count   int
+				mustAck bool
+			}
+			batches := make(chan processed, 1)
+
+			ch := unitChannel(make(chan Event, 8))
+			ch.opt.ctx = ctx
+			ch.opt.implParams = ChanUsageParameters{ConsumerUsageOptions: ConsumerUsageOptions{
+				ConsumerAutoAck: false,
+				PrefetchCount:   4,
+				PrefetchTimeout: time.Hour,
+				ConsumerQueue:   "queue",
+			}}
+			ch.opt.cbProcessMessages = func(_ *DeliveriesProperties, messages []DeliveryData, mustAck bool, _ *Channel) {
+				batches <- processed{count: len(messages), mustAck: mustAck}
+			}
+
+			feed := make(chan amqp.Delivery)
+			sent := make(chan struct{})
+			go func() {
+				feed <- amqp.Delivery{DeliveryTag: 1, Body: []byte("one")}
+				close(sent)
+			}()
+
+			done := make(chan struct{})
+			go func() {
+				ch.gobble(feed)
+				close(done)
+			}()
+
+			<-sent
+			tt.stop(cancel, feed)
+
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("gobble() did not stop")
+			}
+
+			select {
+			case batch := <-batches:
+				if batch.count != 1 {
+					t.Errorf("flushed %d messages, want 1", batch.count)
+				}
+				if batch.mustAck {
+					t.Error("shutdown flush must not acknowledge")
+				}
+			default:
+				t.Error("pending batch was not flushed")
+			}
+		})
+	}
+}
+
+func TestChannelGobbleRecordsWithoutWorkers(t *testing.T) {
+	ch := unitChannel(make(chan Event, 4))
+	ch.opt.implParams.ProcessorConcurrency = 0
+
+	// A nil feed is intentional: without workers the method must return before
+	// touching the feed.
+	ch.gobbleRecords(nil)
+}
+
+func TestChannelRecordWorkerUsesDefaultProcessor(t *testing.T) {
+	notifier := make(chan Event, 4)
+	ch := unitChannel(notifier)
+	ch.opt.implParams.ConsumerAutoAck = true // skip the wire settle in this test
+	ch.opt.cbProcessRecord = nil
+
+	feed := make(chan amqp.Delivery, 1)
+	feed <- amqp.Delivery{DeliveryTag: 7, MessageId: "m7"}
+	close(feed)
+
+	ch.recordWorker(feed)
+
+	event := <-notifier
+	if event.Kind != EventMessageReceived || event.Err.IsSet() {
+		t.Errorf("event = %+v, want an error-less %v", event, EventMessageReceived)
+	}
+}

@@ -374,12 +374,14 @@ declaration.)
 
 ## System Verification
 
-- **All packages (CI and Makefile):** `go test -tags test_env -coverprofile coverage.out -v ./...`
-  (CI runs this from `.github/workflows/coverage.yaml`; the root package, `internal/`, and
-  every example package are covered by the pattern, though examples have no test files).
+- **Library packages (CI and Makefile):** `go test -tags test_env -coverprofile coverage.out -v $(go list ./... | grep -v '/examples/')`
+  (CI runs this from `.github/workflows/coverage.yaml`, then `go build ./examples/...`;
+  the root package and `internal/` populate the profile, while the demo `package main`s
+  are compiled but excluded from coverage).
 - **Race detector:** `make test-race` or `go test -race -tags test_env ./...`.
 - **Tracing harness subtree (local):** `go test -tags test_env ./internal/traceutils/...`
-  — `internal/traceutils` has no test files of its own.
+  — the package has its own `trace_handler_test.go` and a `test_env`-gated
+  `trace_params_testing_test.go` (100% statement coverage).
 - **Static analysis:** a second CI workflow, `.github/workflows/codeql.yml`, runs
   CodeQL Go analysis on push/pull-request to `main` and on a weekly schedule.
 - **Examples:** compile-only, from the repository root:

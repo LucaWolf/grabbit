@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	latch "github.com/LucaWolf/go-notifying-latch"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -125,5 +126,132 @@ func TestChannelCloseDuringRecoveryStopsManager(t *testing.T) {
 	}
 	if !beta.Channel().IsClosed() {
 		t.Error("beta channel should report closed after Close")
+	}
+}
+
+func TestChannelPauseRaisesFlowEvents(t *testing.T) {
+	notifier := make(chan Event, 4)
+	ch := unitChannel(notifier)
+
+	// pause(true) means active traffic: the latch is open and the unblocked
+	// event is raised. pause(false) means the server suspended the channel.
+	ch.pause(true)
+	event := <-notifier
+	if event.Kind != EventUnBlocked {
+		t.Errorf("pause(true) event = %v, want %v", event.Kind, EventUnBlocked)
+	}
+	if event.SourceName != unitChannelName {
+		t.Errorf("event source = %q, want %q", event.SourceName, unitChannelName)
+	}
+	if ch.IsPaused() {
+		t.Error("pause(true) should leave the paused latch open")
+	}
+
+	ch.pause(false)
+	event = <-notifier
+	if event.Kind != EventBlocked {
+		t.Errorf("pause(false) event = %v, want %v", event.Kind, EventBlocked)
+	}
+	if !ch.IsPaused() {
+		t.Error("pause(false) should lock the paused latch")
+	}
+}
+
+func TestChannelRecoverWithoutBroker(t *testing.T) {
+	t.Run("down callback veto", func(t *testing.T) {
+		notifier := make(chan Event, 8)
+		ch := unitChannel(notifier)
+		ch.opt.cbDown = func(string, OptionalError) bool { return false }
+
+		if ch.recover(SomeErrFromString("boom"), true, false) {
+			t.Error("recover() should stop when the down callback vetoes")
+		}
+		if event := <-notifier; event.Kind != EventDown {
+			t.Errorf("event = %v, want %v", event.Kind, EventDown)
+		}
+	})
+
+	t.Run("graceful close requested here", func(t *testing.T) {
+		notifier := make(chan Event, 8)
+		ch := unitChannel(notifier)
+		ch.closing.Store(true)
+
+		if ch.recover(OptionalError{}, false, false) {
+			t.Error("recover() should stop on a graceful close")
+		}
+		if event := <-notifier; event.Kind != EventDown || event.Err.IsSet() {
+			t.Errorf("down event = %+v, want an error-less EventDown", event)
+		}
+		if event := <-notifier; event.Kind != EventClosed {
+			t.Errorf("event = %v, want %v", event.Kind, EventClosed)
+		}
+	})
+
+	t.Run("refused consume is terminal", func(t *testing.T) {
+		notifier := make(chan Event, 8)
+		ch := unitChannel(notifier)
+
+		err := SomeErrFromError(&amqp.Error{Code: codeAccessRefused, Reason: "exclusive use"}, true)
+		if ch.recover(err, true, true) {
+			t.Error("recover() should stop on a refused consume")
+		}
+		if event := <-notifier; event.Kind != EventDown {
+			t.Errorf("event = %v, want %v", event.Kind, EventDown)
+		}
+		if event := <-notifier; event.Kind != EventUnrecoverable {
+			t.Errorf("event = %v, want %v", event.Kind, EventUnrecoverable)
+		}
+	})
+
+	t.Run("unwatched close retries interruptibly", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		notifier := make(chan Event, 8)
+		ch := unitChannel(notifier)
+		ch.opt.ctx = ctx
+		ch.opt.delayer = cancelOnDelay{cancel: cancel}
+
+		if ch.recover(OptionalError{}, false, false) {
+			t.Error("recover() should stop when the retry pause is cancelled")
+		}
+		if event := <-notifier; event.Kind != EventDown || !event.Err.IsSet() {
+			t.Errorf("down event = %+v, want EventDown with a synthetic error", event)
+		}
+	})
+}
+
+func TestChannelReconnectLoopStopsOnCallback(t *testing.T) {
+	ch := unitChannel(make(chan Event, 4))
+	ch.opt.cbReconnect = func(string, int) bool { return false }
+
+	if ch.reconnectLoop() {
+		t.Error("reconnectLoop() should stop when the recovering callback vetoes")
+	}
+}
+
+func TestChannelRebaseReportsConnectionTimeout(t *testing.T) {
+	notifier := make(chan Event, 4)
+	ch := unitChannel(notifier)
+	ch.conn = &Connection{
+		opt:       ConnectionOptions{ctx: context.Background(), name: unitConnectionName},
+		connected: latch.NewLatch(true, unitConnectionName),
+	}
+
+	if ch.rebase(1) {
+		t.Error("rebase() should fail when the connection never comes up")
+	}
+	if event := <-notifier; event.Kind != EventCannotEstablish || !event.Err.IsSet() {
+		t.Errorf("event = %+v, want a failed %v", event, EventCannotEstablish)
+	}
+}
+
+func TestChannelMakeTopologyWithoutConnection(t *testing.T) {
+	notifier := make(chan Event, 4)
+	ch := unitChannel(notifier)
+	ch.conn = &Connection{}
+
+	ch.makeTopology()
+
+	if event := <-notifier; event.Kind != EventCannotEstablish || !event.Err.IsSet() {
+		t.Errorf("event = %+v, want a failed %v", event, EventCannotEstablish)
 	}
 }

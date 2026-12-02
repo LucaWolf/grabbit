@@ -6,7 +6,7 @@ Agents to read CONTEXT.md files for module boundaries. README.md is human-mainta
 
 ## Developer Commands
 
-- `go test -tags test_env -coverprofile coverage.out -v ./...` — run all tests with tracing enabled (the `test_env` build tag activates trace instrumentation; without it, trace functions are no-ops). CI uses this exact command (`.github/workflows/coverage.yaml`).
+- `go test -tags test_env -coverprofile coverage.out -v ./...` — run all tests with tracing enabled (the `test_env` build tag activates trace instrumentation; without it, trace functions are no-ops). CI uses `go test -tags test_env -coverprofile coverage.out -v $(go list ./... | grep -v '/examples/')` plus `go build ./examples/...` (`.github/workflows/coverage.yaml`): demo `package main`s are excluded from the coverage profile.
 - `go test -race -tags test_env ./...` — run tests with the race detector.
 - `go build ./...` — build the library and every example (examples share the root module).
 - `make help` — list the supported targets (`build`, `test`, `test-race`, `cover`, `vet`, `fmt`, `tidy`, `examples`, `lavinmq-up`, `lavinmq-down`, `lavinmq-reset`, `run`, `check`, `clean`).

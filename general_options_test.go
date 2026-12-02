@@ -33,3 +33,11 @@ func TestDefaultDelayer_Delay(t *testing.T) {
 		}
 	}
 }
+
+func TestRandomNonPositive(t *testing.T) {
+	for _, n := range []int64{0, -1, -1 << 40} {
+		if got := random(n); got != 0 {
+			t.Errorf("random(%d) = %d, want 0", n, got)
+		}
+	}
+}

@@ -2,8 +2,10 @@ package grabbit
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	latch "github.com/LucaWolf/go-notifying-latch"
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
@@ -972,3 +974,155 @@ func TestChannel_ExchangeDelete(t *testing.T) {
 // then loop publishing and consumer. Sprinkle publishing calls with various calls like isConnected and
 // queue probing. The consumer calls randomly ACK or NAK with true or false for re-enqueuing the messages.
 // publsiher lop exits after couple of hundred messages.
+
+const unitChannelName = "chan.unit"
+
+// unitChannel builds a broker-free channel with the latches and context the
+// wrappers and recovery helpers expect. The base channel is intentionally unset.
+func unitChannel(notifier chan Event) *Channel {
+	return &Channel{
+		opt: ChannelOptions{
+			ctx:        context.Background(),
+			cancelCtx:  func() {},
+			delayer:    zeroDelay{},
+			name:       unitChannelName,
+			notifier:   notifier,
+			implParams: ChanUsageParameters{},
+		},
+		conn:      &Connection{},
+		connected: latch.NewLatch(false, unitChannelName),
+		managed:   latch.NewLatch(false, unitChannelName),
+		paused:    latch.NewLatch(false, unitChannelName),
+	}
+}
+
+// second and third pick one result out of a multi-value call so table-free
+// assertions stay readable.
+func second[T any, U any](_ T, value U) U { return value }
+
+func third[T any, U any, V any](_ T, _ U, value V) V { return value }
+
+func TestChannelSafeWrappersWithoutBaseChannel(t *testing.T) {
+	ch := unitChannel(make(chan Event, 32))
+
+	if !ch.IsClosed() {
+		t.Error("IsClosed() should be true without a base channel")
+	}
+	if ch.IsPaused() {
+		t.Error("IsPaused() should be false on a fresh channel")
+	}
+	if got := ch.Name(); got != unitChannelName {
+		t.Errorf("Name() = %q, want %q", got, unitChannelName)
+	}
+	if got := ch.Queue(); got != "" {
+		t.Errorf("Queue() = %q, want empty", got)
+	}
+	if got := ch.GetNextPublishSeqNo(); got != 0 {
+		t.Errorf("GetNextPublishSeqNo() = %d, want 0", got)
+	}
+
+	assertClosed := func(name string, err error) {
+		t.Helper()
+		if !errors.Is(err, amqp.ErrClosed) {
+			t.Errorf("%s error = %v, want %v", name, err, amqp.ErrClosed)
+		}
+	}
+
+	assertClosed("Cancel", ch.Cancel("consumer", false))
+	assertClosed("Reject", ch.Reject(1, false))
+	assertClosed("Ack", ch.Ack(1, false))
+	assertClosed("Nack", ch.Nack(1, false, true))
+	assertClosed("PublishWithContext", ch.PublishWithContext(context.Background(), "ex", "key", false, false, amqp.Publishing{}))
+	assertClosed("QueuePurge", second(ch.QueuePurge("queue", false)))
+	assertClosed("QueueDelete", second(ch.QueueDelete("queue", false, false, false)))
+	assertClosed("QueueDeclare", second(ch.QueueDeclare("queue", false, false, false, false, nil)))
+	assertClosed("ExchangeDelete", ch.ExchangeDelete("exchange", false, false))
+	assertClosed("ExchangeDeclare", ch.ExchangeDeclare("exchange", "direct", false, false, false, false, nil))
+	assertClosed("Qos", ch.Qos(1, 0, false))
+	assertClosed("Consume", second(ch.Consume("queue", "consumer", false, false, false, false, nil)))
+	assertClosed("ConsumeWithContext", second(ch.ConsumeWithContext(context.Background(), "queue", "consumer", false, false, false, false, nil)))
+	assertClosed("Publish", ch.Publish("ex", "key", false, false, amqp.Publishing{}))
+	assertClosed("Get", third(ch.Get("queue", false)))
+	assertClosed("Tx", ch.Tx())
+	assertClosed("TxCommit", ch.TxCommit())
+	assertClosed("TxRollback", ch.TxRollback())
+	assertClosed("Flow", ch.Flow(true))
+	assertClosed("Confirm", ch.Confirm(false))
+	assertClosed("Recover", ch.Recover(true))
+	assertClosed("QueueBind", ch.QueueBind("queue", "key", "exchange", false, nil))
+	assertClosed("QueueUnbind", ch.QueueUnbind("queue", "key", "exchange", nil))
+	assertClosed("QueueDeclareWithTopology", second(ch.QueueDeclareWithTopology(&TopologyOptions{Name: "queue"})))
+	assertClosed("ExchangeDeclareWithTopology", ch.ExchangeDeclareWithTopology(&TopologyOptions{Name: "exchange"}))
+
+	if got, err := ch.QueueDeclarePassive("queue", false, false, false, false, nil); !errors.Is(err, amqp.ErrClosed) || got.Name != "" {
+		t.Errorf("QueueDeclarePassive() = (%+v, %v), want empty queue and %v", got, err, amqp.ErrClosed)
+	}
+	if got, err := ch.PublishWithDeferredConfirmWithContext(context.Background(), "ex", "key", false, false, amqp.Publishing{}); !errors.Is(err, amqp.ErrClosed) || got != nil {
+		t.Errorf("PublishWithDeferredConfirmWithContext() = (%v, %v), want (nil, %v)", got, err, amqp.ErrClosed)
+	}
+	if got, err := ch.PublishWithDeferredConfirm("ex", "key", false, false, amqp.Publishing{}); !errors.Is(err, amqp.ErrClosed) || got != nil {
+		t.Errorf("PublishWithDeferredConfirm() = (%v, %v), want (nil, %v)", got, err, amqp.ErrClosed)
+	}
+
+	// Notifier wrappers close the caller-supplied channels when there is no base.
+	closed := make(chan *amqp.Error)
+	if got := ch.NotifyClose(closed); got != closed {
+		t.Error("NotifyClose() should return the supplied channel")
+	}
+	if _, ok := <-closed; ok {
+		t.Error("NotifyClose() should close the supplied channel")
+	}
+
+	flow := make(chan bool)
+	ch.NotifyFlow(flow)
+	if _, ok := <-flow; ok {
+		t.Error("NotifyFlow() should close the supplied channel")
+	}
+
+	returned := make(chan amqp.Return)
+	ch.NotifyReturn(returned)
+	if _, ok := <-returned; ok {
+		t.Error("NotifyReturn() should close the supplied channel")
+	}
+
+	cancelled := make(chan string)
+	ch.NotifyCancel(cancelled)
+	if _, ok := <-cancelled; ok {
+		t.Error("NotifyCancel() should close the supplied channel")
+	}
+
+	acks := make(chan uint64)
+	nacks := make(chan uint64)
+	ch.NotifyConfirm(acks, nacks)
+	if _, ok := <-acks; ok {
+		t.Error("NotifyConfirm() should close the ack channel")
+	}
+	if _, ok := <-nacks; ok {
+		t.Error("NotifyConfirm() should close the nack channel")
+	}
+
+	published := make(chan amqp.Confirmation)
+	ch.NotifyPublish(published)
+	if _, ok := <-published; ok {
+		t.Error("NotifyPublish() should close the supplied channel")
+	}
+}
+
+func TestChannelCloseWithoutBaseChannelIsIdempotent(t *testing.T) {
+	cancels := 0
+	ch := unitChannel(make(chan Event, 4))
+	ch.opt.cancelCtx = func() { cancels++ }
+
+	if err := ch.Close(); err != nil {
+		t.Fatalf("first Close() = %v, want nil", err)
+	}
+	if err := ch.Close(); err != nil {
+		t.Fatalf("second Close() = %v, want nil", err)
+	}
+	if cancels != 2 {
+		t.Errorf("cancelCtx called %d times, want 2", cancels)
+	}
+	if !ch.closing.Load() {
+		t.Error("Close() should record that the close was requested on this side")
+	}
+}

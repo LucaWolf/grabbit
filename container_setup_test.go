@@ -830,3 +830,19 @@ func TestEventsAll(t *testing.T) {
 		}
 	}
 }
+
+// zeroDelay keeps broker-free recovery tests immediate.
+type zeroDelay struct{}
+
+func (zeroDelay) Delay(int) time.Duration { return 0 }
+
+// cancelOnDelay cancels the supplied context while its delay operand is being
+// evaluated, which is how a waiting loop observes cancellation without sleeping.
+type cancelOnDelay struct {
+	cancel context.CancelFunc
+}
+
+func (d cancelOnDelay) Delay(int) time.Duration {
+	d.cancel()
+	return time.Hour
+}

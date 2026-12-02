@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	trace "github.com/LucaWolf/grabbit/internal/traceutils"
@@ -435,5 +436,46 @@ func TestPublishNoConfirm(t *testing.T) {
 	// the Enabled guard (see DeferredConfirmation docs).
 	if _, err := publisher.PublishDeferredConfirmWithOptions(opt, amqp.Publishing{Body: []byte("no-confirm-2")}); err != nil {
 		t.Errorf("deferred publish with options without confirm mode: %v", err)
+	}
+}
+
+func TestDefaultNotifyPublish(t *testing.T) {
+	notifier := make(chan Event, 2)
+	ch := unitChannel(notifier)
+
+	defaultNotifyPublish(amqp.Confirmation{DeliveryTag: 7, Ack: false}, ch)
+	event := <-notifier
+	if event.Kind != EventMessagePublished {
+		t.Errorf("event = %v, want %v", event.Kind, EventMessagePublished)
+	}
+	if !event.Err.IsSet() {
+		t.Error("a negative confirmation should carry an error")
+	}
+	if !strings.Contains(event.Err.Error(), "7") {
+		t.Errorf("error = %q, want the delivery tag", event.Err.Error())
+	}
+
+	defaultNotifyPublish(amqp.Confirmation{DeliveryTag: 8, Ack: true}, ch)
+	event = <-notifier
+	if event.Kind != EventMessagePublished || event.Err.IsSet() {
+		t.Errorf("positive confirmation event = %+v, want an error-less %v", event, EventMessagePublished)
+	}
+}
+
+func TestDefaultNotifyReturn(t *testing.T) {
+	notifier := make(chan Event, 1)
+	ch := unitChannel(notifier)
+
+	defaultNotifyReturn(amqp.Return{MessageId: "message-42"}, ch)
+
+	event := <-notifier
+	if event.Kind != EventMessageReturned {
+		t.Errorf("event = %v, want %v", event.Kind, EventMessageReturned)
+	}
+	if !event.Err.IsSet() {
+		t.Fatal("a returned message should carry an error")
+	}
+	if !strings.Contains(event.Err.Error(), "message-42") {
+		t.Errorf("error = %q, want the message id", event.Err.Error())
 	}
 }
